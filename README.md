@@ -48,8 +48,8 @@ The project emphasizes:
 
 - [x] Perform core task operations without a network connection
 - [ ] Display online/offline status
-- [ ] Store pending synchronization work
-- [ ] Sync pending changes when connectivity returns
+- [x] Store pending synchronization work
+- [x] Upload pending changes to the development mock when it becomes reachable
 - [ ] Retry transient failures safely
 - [ ] Preserve offline deletions until the server acknowledges them
 - [ ] Recover interrupted sync operations after app restart
@@ -91,7 +91,7 @@ The intended stack is:
 | Navigation | Expo Router or React Navigation |
 | Local database | OP-SQLite |
 | Networking | Fetch API or a small HTTP client wrapper |
-| Connectivity | NetInfo or an Expo-compatible network API |
+| Connectivity | React Native NetInfo |
 | State management | React Context or a lightweight store |
 | Testing | Jest and React Native Testing Library, configured for the chosen Expo/RN version |
 | Code quality | ESLint and Prettier |
@@ -127,19 +127,20 @@ Local Task Data           Sync Service
 ### Local-first write flow
 
 1. The user creates, edits, completes, or deletes a task.
-2. The app commits the task change to the local database.
-3. The associated pending sync operation is recorded in the same database transaction where possible.
-4. The UI reflects local data without waiting for a network response.
-5. When the API is reachable, the sync service processes pending operations.
-6. On success, the app records the result and updates sync status. On failure, recoverable work remains queued for retry.
+2. The app commits the task change and its pending sync operation in one SQLite transaction.
+3. The UI reflects the committed local data.
+
+4. In development, the app sends queued operations in order when the mock API is reachable.
+5. Each acknowledgement removes its operation from SQLite. A task becomes `synced` when all its operations have been acknowledged.
 
 ### Current local database implementation
 
 - OP-SQLite stores tasks in the device's local `taskflow.db` SQLite database.
 - The repository creates the task schema transactionally and tracks schema versions with SQLite's `user_version` pragma.
 - The existing sample tasks are inserted only on first database setup. Pull-to-refresh reloads persisted data; it does not restore or overwrite the sample tasks.
-- Create, edit, completion, and delete changes are written locally. Deletes are stored as tombstones (`deleted_at`) so a future sync implementation can propagate them.
-- Local changes are marked `pending`, but there is not yet a remote API or durable synchronization queue. Do not treat this status as proof that a sync operation is queued or will be retried.
+- Schema version 2 adds `task_sync_operations`. Every create, edit, completion change, and delete records a pending operation in the same transaction. Deletes also retain the task tombstone (`deleted_at`).
+- The queue keeps each operation in write order, including repeated edits and create-then-delete sequences. The mock API uses stable operation IDs to apply each change once, even if the app loses an acknowledgement. Creates and updates carry full task snapshots. Deletes carry the task ID and deletion timestamp.
+- Version 1 upgrades queue existing live tasks as creates and existing tombstones as deletes. Untouched demo tasks stay outside the queue and retain their sample status labels.
 
 ### Important synchronization decisions
 
@@ -177,7 +178,7 @@ Local Task Data           Sync Service
 | `taskId` | Related task ID |
 | `operationType` | `create`, `update`, or `delete` |
 | `payload` | Data required to execute the operation |
-| `createdAt` | Queue ordering timestamp |
+| `createdAt` | Timestamp of the local mutation |
 | `retryCount` | Number of failed attempts |
 | `lastError` | Optional diagnostic message |
 | `status` | `pending`, `processing`, or `failed` |
@@ -223,6 +224,20 @@ EXPO_PUBLIC_API_BASE_URL=https://your-api.example.com
 ```
 
 Use an appropriate local development URL for the device or emulator. A URL that works from the developer’s computer may not be reachable from a physical phone or simulator.
+
+### Try task sync locally
+
+Run the persistent mock API alongside Metro:
+
+```bash
+npm run mock:sync
+```
+
+The debug app uses port `3001` on the development machine. For the Android emulator it connects to `10.0.2.2`, and for the iOS Simulator it uses `127.0.0.1`. The mock stores remote task snapshots and operation IDs in an ignored SQLite database at `scripts/.mock-task-sync.sqlite`.
+
+Create or edit a task while the mock is stopped or the emulator is offline. Task Details shows **Pending**. Start the mock and restore the emulator's internet connection. The app sends queued changes only after NetInfo confirms internet reachability, even when the emulator can already reach the host's mock API. While online, it also checks every five seconds for pending work or a restarted mock. Task Details shows **Synced** after the mock acknowledges the last pending operation for that task.
+
+This development flow uploads local changes to the mock API. Retry backoff, remote downloads, and conflict resolution are separate milestones.
 
 ---
 

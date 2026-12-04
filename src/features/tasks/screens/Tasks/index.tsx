@@ -43,6 +43,7 @@ import {
   saveTask,
   updateTaskFields,
 } from '../../data/tasksRepository';
+import { useTaskSync } from '../../sync/useTaskSync';
 
 type TaskFilter = (typeof TASK_FILTERS)[number];
 type TasksStyles = ReturnType<typeof createTasksStyles>;
@@ -204,6 +205,8 @@ const Tasks = () => {
   const detailsTask = tasks.find(task => task.id === detailsTaskId) ?? null;
   const menuTask = tasks.find(task => task.id === openMenuTaskId) ?? null;
 
+  useTaskSync(databaseReady, setTasks);
+
   useEffect(() => {
     let isMounted = true;
     initializeTasksDatabase(sampleTasks)
@@ -219,7 +222,6 @@ const Tasks = () => {
           const message =
             error instanceof Error ? error.message : 'Unknown database error.';
           setDatabaseError(message);
-          setDatabaseReady(true);
           Alert.alert('Could not load tasks', message);
         }
       });
@@ -270,6 +272,7 @@ const Tasks = () => {
     try {
       const loadedTasks = await initializeTasksDatabase(sampleTasks);
       setTasks(loadedTasks);
+      setDatabaseReady(true);
       setDatabaseError(null);
     } catch (error) {
       reportDatabaseError('load tasks', error);
@@ -466,10 +469,10 @@ const Tasks = () => {
         )}
         ListEmptyComponent={
           <Text style={styles.emptyMessage}>
-            {!databaseReady
-              ? 'Loading tasks...'
-              : databaseError
+            {databaseError
               ? 'Tasks could not be loaded. Pull down to retry.'
+              : !databaseReady
+              ? 'Loading tasks...'
               : 'No tasks found.'}
           </Text>
         }

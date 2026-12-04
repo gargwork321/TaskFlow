@@ -169,6 +169,9 @@ yarn-debug.log*
 # Local Xcode environment
 ios/.xcode.env.local
 
+# Local task sync mock database
+/scripts/.mock-task-sync.sqlite*
+
 # Android debug signing key
 android/app/debug.keystore
 
