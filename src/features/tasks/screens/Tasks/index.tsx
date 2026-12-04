@@ -236,7 +236,9 @@ const Tasks = () => {
         filter === 'All' ||
         (filter === 'Active' && !task.isCompleted) ||
         (filter === 'Completed' && task.isCompleted);
-      const matchesSearch = task.title.toLowerCase().includes(normalizedSearch);
+      const matchesSearch =
+        task.title.toLowerCase().includes(normalizedSearch) ||
+        (task.description ?? '').toLowerCase().includes(normalizedSearch);
 
       return matchesFilter && matchesSearch;
     });
