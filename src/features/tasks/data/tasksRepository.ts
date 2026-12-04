@@ -5,9 +5,15 @@ import {
   TASK_PRIORITIES,
   TASK_SYNC_STATUSES,
 } from '../constants/taskConstants';
+import {
+  completeTaskSyncOperation,
+  createTaskSyncQueue,
+  enqueueTaskSyncOperation,
+  readPendingTaskSyncOperations,
+} from './taskSyncQueue';
 
 const DATABASE_NAME = 'taskflow.db';
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 let databasePromise: Promise<DB> | undefined;
 
@@ -95,30 +101,107 @@ const insertTask = async (transaction: Transaction, task: Task) => {
   );
 };
 
-const updateTaskRow = async (transaction: Transaction, task: Task) => {
+const updateTaskAndEnqueue = async (transaction: Transaction, task: Task) => {
   const result = await transaction.execute(
     `UPDATE tasks SET
       title = ?, description = ?, priority = ?, is_completed = ?, due_date = ?,
-      updated_at = ?, sync_status = ?, task_list = ?, reminder = ?, deleted_at = ?
-    WHERE id = ? AND deleted_at IS NULL`,
+      updated_at = ?, sync_status = 'pending', task_list = ?, reminder = ?
+    WHERE id = ? AND deleted_at IS NULL
+    RETURNING *`,
     [
       task.title,
       task.description ?? null,
       task.priority,
       task.isCompleted ? 1 : 0,
       task.dueDate ?? null,
-      task.updatedAt,
-      task.syncStatus,
+      new Date().toISOString(),
       task.list ?? null,
       task.reminder ?? null,
-      task.deletedAt ?? null,
       task.id,
     ],
   );
 
-  if (result.rowsAffected !== 1) {
+  const row = result.rows[0];
+  if (!row) {
     throw new Error(
-      `Could not update task ${task.id}; it may no longer exist.`,
+      `Could not update task ${task.id}. It may no longer exist.`,
+    );
+  }
+
+  await enqueueTaskSyncOperation(transaction, {
+    operationType: 'update',
+    payload: taskFromRow(row),
+  });
+};
+
+const createTaskTables = async (transaction: Transaction) => {
+  await transaction.execute(`
+    CREATE TABLE tasks (
+      id TEXT PRIMARY KEY NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT,
+      priority TEXT NOT NULL CHECK (priority IN ('low', 'medium', 'high')),
+      is_completed INTEGER NOT NULL DEFAULT 0 CHECK (is_completed IN (0, 1)),
+      due_date TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      sync_status TEXT NOT NULL CHECK (sync_status IN ('synced', 'pending', 'failed')),
+      task_list TEXT,
+      reminder TEXT,
+      deleted_at TEXT
+    )
+  `);
+  await transaction.execute(
+    'CREATE INDEX tasks_active_updated_at_idx ON tasks (deleted_at, updated_at)',
+  );
+  await transaction.execute(`
+    CREATE TABLE app_metadata (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL
+    )
+  `);
+};
+
+const backfillSyncQueue = async (
+  transaction: Transaction,
+  seedTasks: Task[],
+) => {
+  const demoTasks = new Map(seedTasks.map(task => [task.id, task]));
+  const result = await transaction.execute(
+    'SELECT * FROM tasks ORDER BY updated_at, rowid',
+  );
+
+  for (const row of result.rows) {
+    const task = taskFromRow(row);
+    const demoTask = demoTasks.get(task.id);
+    if (demoTask) {
+      const savedValues = taskValues(task);
+      if (
+        taskValues(demoTask).every(
+          (value, index) => value === savedValues[index],
+        )
+      ) {
+        continue;
+      }
+    }
+
+    if (task.syncStatus !== 'pending') {
+      await transaction.execute(
+        "UPDATE tasks SET sync_status = 'pending' WHERE id = ?",
+        [task.id],
+      );
+    }
+
+    // Version 1 had no remote API, so active tasks need their first create.
+    const { id, deletedAt } = task;
+    await enqueueTaskSyncOperation(
+      transaction,
+      deletedAt === undefined
+        ? {
+            operationType: 'create',
+            payload: { ...task, syncStatus: 'pending' },
+          }
+        : { operationType: 'delete', payload: { id, deletedAt } },
     );
   }
 };
@@ -135,33 +218,15 @@ const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
       );
     }
 
-    if (version === 0) {
+    if (version < SCHEMA_VERSION) {
       await database.transaction(async transaction => {
-        await transaction.execute(`
-          CREATE TABLE tasks (
-            id TEXT PRIMARY KEY NOT NULL,
-            title TEXT NOT NULL,
-            description TEXT,
-            priority TEXT NOT NULL CHECK (priority IN ('low', 'medium', 'high')),
-            is_completed INTEGER NOT NULL DEFAULT 0 CHECK (is_completed IN (0, 1)),
-            due_date TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            sync_status TEXT NOT NULL CHECK (sync_status IN ('synced', 'pending', 'failed')),
-            task_list TEXT,
-            reminder TEXT,
-            deleted_at TEXT
-          )
-        `);
-        await transaction.execute(
-          'CREATE INDEX tasks_active_updated_at_idx ON tasks (deleted_at, updated_at)',
-        );
-        await transaction.execute(`
-          CREATE TABLE app_metadata (
-            key TEXT PRIMARY KEY NOT NULL,
-            value TEXT NOT NULL
-          )
-        `);
+        if (version === 0) {
+          await createTaskTables(transaction);
+        }
+        await createTaskSyncQueue(transaction);
+        if (version === 1) {
+          await backfillSyncQueue(transaction, seedTasks);
+        }
         await transaction.execute(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       });
     }
@@ -203,12 +268,16 @@ const getDatabase = (seedTasks: Task[]) => {
 };
 
 const loadTasks = async (database: DB): Promise<Task[]> => {
-  const result = await database.execute(
-    `SELECT * FROM tasks
-     WHERE deleted_at IS NULL
-     ORDER BY rowid DESC`,
-  );
-  return result.rows.map(taskFromRow);
+  let tasks: Task[] = [];
+  await database.transaction(async transaction => {
+    const result = await transaction.execute(
+      `SELECT * FROM tasks
+       WHERE deleted_at IS NULL
+       ORDER BY rowid DESC`,
+    );
+    tasks = result.rows.map(taskFromRow);
+  });
+  return tasks;
 };
 
 export const initializeTasksDatabase = async (
@@ -225,21 +294,30 @@ const requireDatabase = async (): Promise<DB> => {
 export const listTasks = async (): Promise<Task[]> =>
   loadTasks(await requireDatabase());
 
+export const listPendingTaskSyncOperations = async () =>
+  readPendingTaskSyncOperations(await requireDatabase());
+
+export const acknowledgeTaskSyncOperation = async (
+  operationId: string,
+): Promise<void> =>
+  completeTaskSyncOperation(await requireDatabase(), operationId);
+
 export const createTask = async (task: Task): Promise<void> => {
   const database = await requireDatabase();
   await database.transaction(async transaction => {
-    await insertTask(transaction, { ...task, syncStatus: 'pending' });
+    const createdTask: Task = { ...task, syncStatus: 'pending' };
+    await insertTask(transaction, createdTask);
+    await enqueueTaskSyncOperation(transaction, {
+      operationType: 'create',
+      payload: createdTask,
+    });
   });
 };
 
 export const saveTask = async (task: Task): Promise<void> => {
   const database = await requireDatabase();
   await database.transaction(async transaction => {
-    await updateTaskRow(transaction, {
-      ...task,
-      updatedAt: new Date().toISOString(),
-      syncStatus: 'pending',
-    });
+    await updateTaskAndEnqueue(transaction, task);
   });
 };
 
@@ -259,20 +337,18 @@ export const updateTaskFields = async (
     }
 
     const task = taskFromRow(row);
-    await updateTaskRow(transaction, {
+    await updateTaskAndEnqueue(transaction, {
       ...task,
       ...updates,
       id: task.id,
-      updatedAt: new Date().toISOString(),
-      syncStatus: 'pending',
     });
   });
 };
 
 export const deleteTask = async (taskId: string): Promise<void> => {
   const database = await requireDatabase();
-  const now = new Date().toISOString();
   await database.transaction(async transaction => {
+    const now = new Date().toISOString();
     const result = await transaction.execute(
       `UPDATE tasks
        SET deleted_at = ?, updated_at = ?, sync_status = 'pending'
@@ -284,5 +360,9 @@ export const deleteTask = async (taskId: string): Promise<void> => {
         `Could not delete task ${taskId}; it may no longer exist.`,
       );
     }
+    await enqueueTaskSyncOperation(transaction, {
+      operationType: 'delete',
+      payload: { id: taskId, deletedAt: now },
+    });
   });
 };
