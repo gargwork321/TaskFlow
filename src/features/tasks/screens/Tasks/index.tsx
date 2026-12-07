@@ -235,7 +235,7 @@ const Tasks = () => {
     setTaskList(snapshot);
     setLoadError(false);
   }, []);
-  const { syncingTaskId, syncUnavailable } = useTaskSync(
+  const { syncingTaskId, syncUnavailable, requestSync } = useTaskSync(
     taskList !== null,
     updateTaskList,
   );
@@ -298,6 +298,7 @@ const Tasks = () => {
     try {
       await retryFailedTaskSync();
       await reloadTaskList();
+      requestSync();
     } catch (error) {
       reportDatabaseError('retry sync', error);
     }
@@ -320,6 +321,7 @@ const Tasks = () => {
     setRefreshing(true);
     try {
       updateTaskList(await initializeTasksDatabase(sampleTasks));
+      requestSync();
     } catch {
       setLoadError(true);
     } finally {
