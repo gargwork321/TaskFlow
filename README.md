@@ -52,14 +52,15 @@ The project emphasizes:
 - [x] Upload pending changes to the development mock when it becomes reachable
 - [x] Retry transient failures safely
 - [x] Display loading, empty, error, and sync-status states
+- [x] Request synchronization with pull-to-refresh
 - [ ] Preserve offline deletions until the server acknowledges them
 - [ ] Recover interrupted sync operations after app restart
 - [ ] Handle local/remote conflicts using a documented policy
 
 ### Quality and portfolio
 
-- [ ] Unit tests for task logic and validation
-- [ ] Tests for persistence and synchronization behavior
+- [x] Automated tests for task logic and validation
+- [x] Tests for persistence and synchronization behavior
 - [ ] Accessible labels and usable touch targets
 - [ ] Architecture and sync-flow documentation
 - [ ] Screenshots or demo recording
@@ -94,7 +95,7 @@ The intended stack is:
 | Networking | Fetch API or a small HTTP client wrapper |
 | Connectivity | React Native NetInfo |
 | State management | React Context or a lightweight store |
-| Testing | Jest and React Native Testing Library, configured for the chosen Expo/RN version |
+| Testing | Jest, React Test Renderer, and Node SQLite |
 | Code quality | ESLint and Prettier |
 | Version control | Git and GitHub |
 
@@ -138,7 +139,7 @@ Local Task Data           Sync Service
 
 - OP-SQLite stores tasks in the device's local `taskflow.db` SQLite database.
 - The repository creates the task schema transactionally and tracks schema versions with SQLite's `user_version` pragma.
-- The existing sample tasks are inserted only on first database setup. Pull-to-refresh reloads persisted data; it does not restore or overwrite the sample tasks.
+- The existing sample tasks are inserted only on first database setup. Pull-to-refresh reloads persisted data and requests a sync pass when the app confirms internet access. Scheduled retries keep their existing backoff.
 - Schema version 2 adds `task_sync_operations`. Every create, edit, completion change, and delete records a pending operation in the same transaction. Deletes also retain the task tombstone (`deleted_at`).
 - The queue keeps each operation in write order, including repeated edits and create-then-delete sequences. The mock API uses stable operation IDs to apply each change once, even if the app loses an acknowledgement. Creates and updates carry full task snapshots. Deletes carry the task ID and deletion timestamp.
 - Version 1 upgrades queue existing live tasks as creates and existing tombstones as deletes. Untouched demo tasks stay outside the queue and retain their sample status labels.
@@ -248,7 +249,7 @@ To exercise retry backoff, stop the mock while the emulator stays online and cre
 
 ## Testing
 
-Run the commands that are configured in `package.json`. For example, if these scripts exist:
+Run the automated suite and static checks with the following commands.
 
 ```bash
 npm test
@@ -256,18 +257,7 @@ npm run lint
 npx tsc --noEmit
 ```
 
-Recommended test coverage:
-
-- Title validation and task business rules
-- Search, filtering, and sorting
-- Local persistence and database transactions
-- Offline create, edit, complete, and delete
-- Pending queue creation and recovery after restart
-- Retry behavior and idempotency
-- Conflict resolution
-- UI loading, empty, offline, and error states
-
-Automated tests should simulate network errors and connectivity transitions rather than depend on unreliable real-world network conditions.
+The suite covers task validation, search and status filters, delete confirmation, pull-to-refresh, and SQLite CRUD and queue transactions. It also verifies reconnect behavior, persistence across database reopen, retry scheduling, and stable operation IDs. The tests use temporary SQLite files and mocked network responses. Metro, a simulator, and the mock sync server are unnecessary for this suite.
 
 ## Project plan
 

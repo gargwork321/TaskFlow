@@ -8,7 +8,7 @@
     "lint": "eslint .",
     "mock:sync": "node --experimental-sqlite scripts/mock-task-sync.cjs",
     "start": "react-native start",
-    "test": "jest"
+    "test": "node --experimental-sqlite ./node_modules/jest/bin/jest.js"
   },
   "dependencies": {
     "@op-engineering/op-sqlite": "^18.2.5",

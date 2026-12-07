@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { getTaskList } from '../data/tasksRepository';
@@ -15,6 +15,7 @@ export const useTaskSync = (
 ) => {
   const [syncingTaskId, setSyncingTaskId] = useState<string | null>(null);
   const [syncUnavailable, setSyncUnavailable] = useState(false);
+  const syncOnDemand = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     if (!__DEV__ || !databaseReady) {
@@ -107,10 +108,12 @@ export const useTaskSync = (
 
     // Poll for a restarted mock API only when the device is online.
     const timer = setInterval(sync, SYNC_INTERVAL_MS);
+    syncOnDemand.current = sync;
     refreshConnection();
 
     return () => {
       mounted = false;
+      syncOnDemand.current = undefined;
       suspendSync();
       clearInterval(timer);
       subscription.remove();
@@ -118,5 +121,9 @@ export const useTaskSync = (
     };
   }, [databaseReady, onTaskListChanged]);
 
-  return { syncingTaskId, syncUnavailable };
+  return {
+    syncingTaskId,
+    syncUnavailable,
+    requestSync: () => syncOnDemand.current?.(),
+  };
 };
