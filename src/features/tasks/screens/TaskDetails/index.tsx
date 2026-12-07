@@ -29,6 +29,7 @@ import { APP_COLORS } from '../../../../shared/constants/appConstants';
 
 type TaskDetailsProps = {
   task: Task;
+  isSyncing: boolean;
   onBack: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -69,6 +70,7 @@ const formatDueDate = (value: string) =>
 
 const TaskDetails = ({
   task,
+  isSyncing,
   onBack,
   onEdit,
   onDelete,
@@ -80,12 +82,13 @@ const TaskDetails = ({
   const theme = useAppTheme();
   const styles = createTaskDetailsStyles(theme.colors);
   const priorityColor = TASK_PRIORITY_COLORS[task.priority];
-  const syncColor =
-    task.syncStatus === 'synced'
-      ? APP_COLORS.success
-      : task.syncStatus === 'failed'
-      ? APP_COLORS.danger
-      : APP_COLORS.warning;
+  const syncColor = isSyncing
+    ? theme.colors.primary
+    : task.syncStatus === 'synced'
+    ? APP_COLORS.success
+    : task.syncStatus === 'failed'
+    ? APP_COLORS.danger
+    : APP_COLORS.warning;
   const [optionModal, setOptionModal] = useState<OptionModalState | null>(null);
 
   const chooseOption = (
@@ -304,9 +307,12 @@ const TaskDetails = ({
             size={22}
             style={styles.detailRowIcon}
           />
-          <Text style={styles.detailRowText}>View Sync Status</Text>
-          <Text style={[styles.syncValue, { color: syncColor }]}>
-            {TASK_SYNC_STATUS_LABELS[task.syncStatus]}
+          <Text style={styles.detailRowText}>Sync status</Text>
+          <Text
+            accessibilityLiveRegion="polite"
+            style={[styles.syncValue, { color: syncColor }]}
+          >
+            {isSyncing ? 'Syncing…' : TASK_SYNC_STATUS_LABELS[task.syncStatus]}
           </Text>
         </View>
 
