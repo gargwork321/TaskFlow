@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Dimensions,
   FlatList,
@@ -38,16 +39,41 @@ import {
 import {
   createTask as createTaskInDatabase,
   deleteTask as deleteTaskFromDatabase,
+  getTaskList,
   initializeTasksDatabase,
-  listTasks,
+  retryFailedTaskSync,
   saveTask,
   updateTaskFields,
 } from '../../data/tasksRepository';
+import type { TaskListSnapshot } from '../../data/tasksRepository';
 import { useTaskSync } from '../../sync/useTaskSync';
 
 type TaskFilter = (typeof TASK_FILTERS)[number];
 type TasksStyles = ReturnType<typeof createTasksStyles>;
 type MenuPosition = { top: number; right: number };
+
+const emptyTaskList: Task[] = [];
+
+const formatChangeCount = (count: number) =>
+  `${count} ${count === 1 ? 'change' : 'changes'}`;
+
+const getSyncMessage = (
+  summary: TaskListSnapshot['sync'],
+  syncing: boolean,
+  unavailable: boolean,
+) => {
+  if (syncing) {
+    return 'Syncing changes…';
+  }
+  if (unavailable) {
+    return 'Could not check sync status.';
+  }
+  if (summary.pending > 0) {
+    const retryMessage = summary.retrying > 0 ? ' · Retry scheduled' : '';
+    return `${formatChangeCount(summary.pending)} pending${retryMessage}`;
+  }
+  return summary.failed === 0 ? 'Sync up to date' : null;
+};
 
 const isTaskPriority = (value: string): value is TaskPriority =>
   TASK_PRIORITIES.some(priority => priority === value);
@@ -190,9 +216,8 @@ const Tasks = () => {
   const styles = createTasksStyles(theme.colors);
   const [filter, setFilter] = useState<TaskFilter>('All');
   const [searchText, setSearchText] = useState('');
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [databaseReady, setDatabaseReady] = useState(false);
-  const [databaseError, setDatabaseError] = useState<string | null>(null);
+  const [taskList, setTaskList] = useState<TaskListSnapshot | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [showCreateTask, setShowCreateTask] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
@@ -202,33 +227,42 @@ const Tasks = () => {
   const [openMenuTaskId, setOpenMenuTaskId] = useState<string | null>(null);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const { height: windowHeight } = Dimensions.get('window');
+  const tasks = taskList?.tasks ?? emptyTaskList;
   const detailsTask = tasks.find(task => task.id === detailsTaskId) ?? null;
   const menuTask = tasks.find(task => task.id === openMenuTaskId) ?? null;
 
-  useTaskSync(databaseReady, setTasks);
+  const updateTaskList = useCallback((snapshot: TaskListSnapshot) => {
+    setTaskList(snapshot);
+    setLoadError(false);
+  }, []);
+  const { syncingTaskId, syncUnavailable } = useTaskSync(
+    taskList !== null,
+    updateTaskList,
+  );
+  const syncing = syncingTaskId !== null;
+  const syncMessage = taskList
+    ? getSyncMessage(taskList.sync, syncing, syncUnavailable)
+    : null;
+  const failedCount = taskList?.sync.failed ?? 0;
+  const loadingTasks = taskList === null && (!loadError || refreshing);
 
   useEffect(() => {
     let isMounted = true;
     initializeTasksDatabase(sampleTasks)
-      .then(loadedTasks => {
+      .then(snapshot => {
         if (isMounted) {
-          setTasks(loadedTasks);
-          setDatabaseReady(true);
-          setDatabaseError(null);
+          updateTaskList(snapshot);
         }
       })
-      .catch(error => {
+      .catch(() => {
         if (isMounted) {
-          const message =
-            error instanceof Error ? error.message : 'Unknown database error.';
-          setDatabaseError(message);
-          Alert.alert('Could not load tasks', message);
+          setLoadError(true);
         }
       });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [updateTaskList]);
 
   const visibleTasks = useMemo(() => {
     const normalizedSearch = searchText.trim().toLowerCase();
@@ -249,8 +283,24 @@ const Tasks = () => {
   const reportDatabaseError = (action: string, error: unknown) => {
     const message =
       error instanceof Error ? error.message : 'Unknown database error.';
-    setDatabaseError(message);
     Alert.alert(`Could not ${action}`, message);
+  };
+
+  const reloadTaskList = async () => {
+    try {
+      updateTaskList(await getTaskList());
+    } catch {
+      setLoadError(true);
+    }
+  };
+
+  const retrySync = async () => {
+    try {
+      await retryFailedTaskSync();
+      await reloadTaskList();
+    } catch (error) {
+      reportDatabaseError('retry sync', error);
+    }
   };
 
   const toggleTask = async (taskId: string) => {
@@ -260,8 +310,7 @@ const Tasks = () => {
     }
     try {
       await updateTaskFields(taskId, { isCompleted: !task.isCompleted });
-      setTasks(await listTasks());
-      setDatabaseError(null);
+      await reloadTaskList();
     } catch (error) {
       reportDatabaseError('update task', error);
     }
@@ -270,12 +319,9 @@ const Tasks = () => {
   const refreshTasks = async () => {
     setRefreshing(true);
     try {
-      const loadedTasks = await initializeTasksDatabase(sampleTasks);
-      setTasks(loadedTasks);
-      setDatabaseReady(true);
-      setDatabaseError(null);
-    } catch (error) {
-      reportDatabaseError('load tasks', error);
+      updateTaskList(await initializeTasksDatabase(sampleTasks));
+    } catch {
+      setLoadError(true);
     } finally {
       setRefreshing(false);
     }
@@ -284,11 +330,10 @@ const Tasks = () => {
   const addTask = async (task: Task) => {
     try {
       await createTaskInDatabase(task);
-      setTasks(await listTasks());
+      await reloadTaskList();
       setFilter('All');
       setSearchText('');
       setShowCreateTask(false);
-      setDatabaseError(null);
     } catch (error) {
       reportDatabaseError('save task', error);
     }
@@ -297,13 +342,12 @@ const Tasks = () => {
   const updateTask = async (task: Task) => {
     try {
       await saveTask(task);
-      setTasks(await listTasks());
+      await reloadTaskList();
       setEditingTask(null);
       if (returnToDetailsAfterEdit) {
         setDetailsTaskId(task.id);
         setReturnToDetailsAfterEdit(false);
       }
-      setDatabaseError(null);
     } catch (error) {
       reportDatabaseError('save task', error);
     }
@@ -327,13 +371,11 @@ const Tasks = () => {
           style: 'destructive',
           onPress: () => {
             deleteTaskFromDatabase(task.id)
-              .then(listTasks)
-              .then(loadedTasks => {
-                setTasks(loadedTasks);
+              .then(reloadTaskList)
+              .then(() => {
                 if (closeDetails) {
                   setDetailsTaskId(null);
                 }
-                setDatabaseError(null);
               })
               .catch(error => reportDatabaseError('delete task', error));
           },
@@ -355,9 +397,8 @@ const Tasks = () => {
     };
     try {
       await createTaskInDatabase(duplicate);
-      setTasks(await listTasks());
+      await reloadTaskList();
       setDetailsTaskId(null);
-      setDatabaseError(null);
     } catch (error) {
       reportDatabaseError('duplicate task', error);
     }
@@ -366,11 +407,15 @@ const Tasks = () => {
   const updateTaskDetails = async (taskId: string, updates: Partial<Task>) => {
     try {
       await updateTaskFields(taskId, updates);
-      setTasks(await listTasks());
-      setDatabaseError(null);
+      await reloadTaskList();
     } catch (error) {
       reportDatabaseError('update task', error);
     }
+  };
+
+  const clearFilters = () => {
+    setFilter('All');
+    setSearchText('');
   };
 
   return (
@@ -433,6 +478,72 @@ const Tasks = () => {
         />
       </View>
 
+      {loadError && !refreshing && (
+        <View style={styles.feedbackPanel}>
+          <Text
+            accessibilityRole="alert"
+            style={[
+              styles.feedbackText,
+              styles.feedbackError,
+              styles.feedbackBody,
+            ]}
+          >
+            {taskList ? 'Could not refresh tasks.' : 'Could not load tasks.'}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Retry loading tasks"
+            onPress={refreshTasks}
+            style={styles.feedbackAction}
+          >
+            <Text style={styles.feedbackActionText}>Retry</Text>
+          </Pressable>
+        </View>
+      )}
+
+      {taskList && (
+        <View style={styles.feedbackPanel}>
+          <View style={styles.feedbackBody}>
+            {syncMessage && (
+              <View style={styles.feedbackLine}>
+                {syncing && (
+                  <ActivityIndicator
+                    size="small"
+                    color={theme.colors.primary}
+                  />
+                )}
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={[
+                    styles.feedbackText,
+                    syncUnavailable && !syncing && styles.feedbackError,
+                  ]}
+                >
+                  {syncMessage}
+                </Text>
+              </View>
+            )}
+            {failedCount > 0 && (
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[styles.feedbackText, styles.feedbackError]}
+              >
+                {formatChangeCount(failedCount)} failed to sync
+              </Text>
+            )}
+          </View>
+          {failedCount > 0 && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={retrySync}
+              style={styles.feedbackAction}
+            >
+              <Text style={styles.feedbackActionText}>Retry failed sync</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+
       <FlatList
         contentContainerStyle={styles.listContent}
         data={visibleTasks}
@@ -468,25 +579,45 @@ const Tasks = () => {
           />
         )}
         ListEmptyComponent={
-          <Text style={styles.emptyMessage}>
-            {databaseError
-              ? 'Tasks could not be loaded. Pull down to retry.'
-              : !databaseReady
-              ? 'Loading tasks...'
-              : 'No tasks found.'}
-          </Text>
+          loadingTasks ? (
+            <View style={styles.emptyState} accessibilityLiveRegion="polite">
+              <ActivityIndicator size="small" color={theme.colors.primary} />
+              <Text style={styles.emptyMessage}>Loading tasks…</Text>
+            </View>
+          ) : taskList ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyMessage}>
+                {tasks.length === 0 ? 'No tasks yet' : 'No matching tasks'}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={
+                  tasks.length === 0
+                    ? () => setShowCreateTask(true)
+                    : clearFilters
+                }
+                style={styles.feedbackAction}
+              >
+                <Text style={styles.feedbackActionText}>
+                  {tasks.length === 0 ? 'Add task' : 'Clear filters'}
+                </Text>
+              </Pressable>
+            </View>
+          ) : undefined
         }
         showsVerticalScrollIndicator={false}
       />
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Add task"
-        onPress={() => setShowCreateTask(true)}
-        style={styles.addButton}
-      >
-        <Plus color="#FFFFFF" size={30} strokeWidth={2.5} />
-      </Pressable>
+      {tasks.length > 0 && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add task"
+          onPress={() => setShowCreateTask(true)}
+          style={styles.addButton}
+        >
+          <Plus color="#FFFFFF" size={30} strokeWidth={2.5} />
+        </Pressable>
+      )}
       <Modal
         animationType="fade"
         onRequestClose={() => {
@@ -566,6 +697,7 @@ const Tasks = () => {
           <TaskDetails
             key={`details-${detailsTask.id}`}
             task={detailsTask}
+            isSyncing={syncingTaskId === detailsTask.id}
             onBack={() => setDetailsTaskId(null)}
             onEdit={() => {
               setReturnToDetailsAfterEdit(true);

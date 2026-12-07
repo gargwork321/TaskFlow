@@ -6,14 +6,23 @@ import {
   TASK_SYNC_STATUSES,
 } from '../constants/taskConstants';
 import {
+  addTaskSyncRetrySchedule,
   completeTaskSyncOperation,
   createTaskSyncQueue,
   enqueueTaskSyncOperation,
-  readPendingTaskSyncOperations,
+  readReadyTaskSyncOperations,
+  readTaskSyncSummary,
+  requeueFailedTaskSyncOperations,
+  saveTaskSyncFailure,
 } from './taskSyncQueue';
+import type { TaskSyncFailure, TaskSyncSummary } from './taskSyncQueue';
 
 const DATABASE_NAME = 'taskflow.db';
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
+
+const syncStatusAfterEdit = `CASE WHEN EXISTS (
+  SELECT 1 FROM task_sync_operations WHERE task_id = tasks.id AND status = 'failed'
+) THEN 'failed' ELSE 'pending' END`;
 
 let databasePromise: Promise<DB> | undefined;
 
@@ -105,7 +114,7 @@ const updateTaskAndEnqueue = async (transaction: Transaction, task: Task) => {
   const result = await transaction.execute(
     `UPDATE tasks SET
       title = ?, description = ?, priority = ?, is_completed = ?, due_date = ?,
-      updated_at = ?, sync_status = 'pending', task_list = ?, reminder = ?
+      updated_at = ?, sync_status = ${syncStatusAfterEdit}, task_list = ?, reminder = ?
     WHERE id = ? AND deleted_at IS NULL
     RETURNING *`,
     [
@@ -223,10 +232,13 @@ const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
         if (version === 0) {
           await createTaskTables(transaction);
         }
-        await createTaskSyncQueue(transaction);
+        if (version < 2) {
+          await createTaskSyncQueue(transaction);
+        }
         if (version === 1) {
           await backfillSyncQueue(transaction, seedTasks);
         }
+        await addTaskSyncRetrySchedule(transaction);
         await transaction.execute(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       });
     }
@@ -267,22 +279,30 @@ const getDatabase = (seedTasks: Task[]) => {
   return databasePromise;
 };
 
-const loadTasks = async (database: DB): Promise<Task[]> => {
-  let tasks: Task[] = [];
+export type TaskListSnapshot = {
+  tasks: Task[];
+  sync: TaskSyncSummary;
+};
+
+const loadTaskList = async (database: DB): Promise<TaskListSnapshot> => {
+  let snapshot!: TaskListSnapshot;
   await database.transaction(async transaction => {
     const result = await transaction.execute(
       `SELECT * FROM tasks
        WHERE deleted_at IS NULL
        ORDER BY rowid DESC`,
     );
-    tasks = result.rows.map(taskFromRow);
+    snapshot = {
+      tasks: result.rows.map(taskFromRow),
+      sync: await readTaskSyncSummary(transaction),
+    };
   });
-  return tasks;
+  return snapshot;
 };
 
 export const initializeTasksDatabase = async (
   initialTasks: Task[],
-): Promise<Task[]> => loadTasks(await getDatabase(initialTasks));
+): Promise<TaskListSnapshot> => loadTaskList(await getDatabase(initialTasks));
 
 const requireDatabase = async (): Promise<DB> => {
   if (!databasePromise) {
@@ -291,16 +311,25 @@ const requireDatabase = async (): Promise<DB> => {
   return databasePromise;
 };
 
-export const listTasks = async (): Promise<Task[]> =>
-  loadTasks(await requireDatabase());
+export const getTaskList = async (): Promise<TaskListSnapshot> =>
+  loadTaskList(await requireDatabase());
 
-export const listPendingTaskSyncOperations = async () =>
-  readPendingTaskSyncOperations(await requireDatabase());
+export const listReadyTaskSyncOperations = async (now: number) =>
+  readReadyTaskSyncOperations(await requireDatabase(), now);
 
 export const acknowledgeTaskSyncOperation = async (
   operationId: string,
 ): Promise<void> =>
   completeTaskSyncOperation(await requireDatabase(), operationId);
+
+export const recordTaskSyncFailure = async (
+  operationId: string,
+  failure: TaskSyncFailure,
+): Promise<void> =>
+  saveTaskSyncFailure(await requireDatabase(), operationId, failure);
+
+export const retryFailedTaskSync = async (): Promise<void> =>
+  requeueFailedTaskSyncOperations(await requireDatabase());
 
 export const createTask = async (task: Task): Promise<void> => {
   const database = await requireDatabase();
@@ -351,7 +380,7 @@ export const deleteTask = async (taskId: string): Promise<void> => {
     const now = new Date().toISOString();
     const result = await transaction.execute(
       `UPDATE tasks
-       SET deleted_at = ?, updated_at = ?, sync_status = 'pending'
+       SET deleted_at = ?, updated_at = ?, sync_status = ${syncStatusAfterEdit}
        WHERE id = ? AND deleted_at IS NULL`,
       [now, now, taskId],
     );

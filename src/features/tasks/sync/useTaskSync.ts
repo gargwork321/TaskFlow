@@ -1,8 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
-import { listTasks } from '../data/tasksRepository';
-import type { Task } from '../domain/Task';
+import { getTaskList } from '../data/tasksRepository';
+import type { TaskListSnapshot } from '../data/tasksRepository';
 import { syncPendingTaskOperations } from './taskSyncService';
 
 const SYNC_INTERVAL_MS = 5_000;
@@ -11,8 +11,11 @@ const mockEndpoint = `http://${mockHost}:3001/task-operations`;
 
 export const useTaskSync = (
   databaseReady: boolean,
-  onTasksChanged: (tasks: Task[]) => void,
+  onTaskListChanged: (snapshot: TaskListSnapshot) => void,
 ) => {
+  const [syncingTaskId, setSyncingTaskId] = useState<string | null>(null);
+  const [syncUnavailable, setSyncUnavailable] = useState(false);
+
   useEffect(() => {
     if (!__DEV__ || !databaseReady) {
       return;
@@ -20,6 +23,7 @@ export const useTaskSync = (
 
     let mounted = true;
     let online = false;
+    let needsSnapshot = false;
     let activeRun: AbortController | undefined;
 
     const sync = async () => {
@@ -36,22 +40,46 @@ export const useTaskSync = (
       const controller = new AbortController();
       activeRun = controller;
       try {
-        if (await syncPendingTaskOperations(mockEndpoint, controller.signal)) {
-          const tasks = await listTasks();
+        await syncPendingTaskOperations(
+          mockEndpoint,
+          controller.signal,
+          taskId => {
+            needsSnapshot = true;
+            if (mounted) {
+              setSyncingTaskId(taskId);
+            }
+          },
+        );
+        if (needsSnapshot && mounted) {
+          const snapshot = await getTaskList();
+          needsSnapshot = false;
           if (mounted) {
-            onTasksChanged(tasks);
+            onTaskListChanged(snapshot);
           }
         }
+        if (mounted) {
+          setSyncUnavailable(false);
+        }
       } catch {
+        needsSnapshot = true;
+        if (mounted) {
+          setSyncUnavailable(true);
+        }
         console.warn('Task sync could not access the local task database.');
       } finally {
         activeRun = undefined;
+        if (mounted) {
+          setSyncingTaskId(null);
+        }
       }
     };
 
     const suspendSync = () => {
       online = false;
       activeRun?.abort();
+      if (mounted) {
+        setSyncingTaskId(null);
+      }
     };
 
     const refreshConnection = () => {
@@ -88,5 +116,7 @@ export const useTaskSync = (
       subscription.remove();
       unsubscribeNetwork();
     };
-  }, [databaseReady, onTasksChanged]);
+  }, [databaseReady, onTaskListChanged]);
+
+  return { syncingTaskId, syncUnavailable };
 };

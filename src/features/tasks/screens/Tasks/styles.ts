@@ -8,6 +8,7 @@ export const createTasksStyles = (colors: {
   secondaryText: string;
   border: string;
   primary: string;
+  danger: string;
 }) =>
   StyleSheet.create({
     container: {
@@ -97,6 +98,49 @@ export const createTasksStyles = (colors: {
       flex: 1,
       fontSize: 15,
       padding: 0,
+    },
+    feedbackPanel: {
+      alignItems: 'center',
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      borderRadius: 15,
+      borderWidth: 1,
+      flexDirection: 'row',
+      gap: 12,
+      marginBottom: 16,
+      minHeight: 44,
+      paddingHorizontal: 14,
+      paddingVertical: 4,
+    },
+    feedbackBody: {
+      flex: 1,
+      gap: 4,
+      paddingVertical: 6,
+    },
+    feedbackLine: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      gap: 8,
+    },
+    feedbackText: {
+      color: colors.secondaryText,
+      flexShrink: 1,
+      fontSize: 14,
+      fontWeight: '500',
+    },
+    feedbackError: {
+      color: colors.danger,
+    },
+    feedbackAction: {
+      flexShrink: 1,
+      justifyContent: 'center',
+      minHeight: 44,
+      paddingVertical: 8,
+    },
+    feedbackActionText: {
+      color: colors.primary,
+      fontSize: 15,
+      fontWeight: '600',
     },
     listContent: {
       gap: 10,
@@ -245,10 +289,15 @@ export const createTasksStyles = (colors: {
       height: StyleSheet.hairlineWidth,
       marginHorizontal: 8,
     },
-    emptyMessage: {
-      color: colors.secondaryText,
-      fontSize: 15,
+    emptyState: {
+      alignItems: 'center',
+      gap: 8,
       paddingTop: 28,
+    },
+    emptyMessage: {
+      color: colors.text,
+      fontSize: 16,
+      fontWeight: '600',
       textAlign: 'center',
     },
     addButton: {

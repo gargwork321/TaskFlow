@@ -42,7 +42,7 @@ The project emphasizes:
 - [ ] Filter by completion status
 - [ ] Filter by priority
 - [ ] Sort by creation date, due date, and priority
-- [ ] Display helpful empty and no-results states
+- [x] Display helpful empty and no-results states
 
 ### Offline-first behavior
 
@@ -50,7 +50,8 @@ The project emphasizes:
 - [ ] Display online/offline status
 - [x] Store pending synchronization work
 - [x] Upload pending changes to the development mock when it becomes reachable
-- [ ] Retry transient failures safely
+- [x] Retry transient failures safely
+- [x] Display loading, empty, error, and sync-status states
 - [ ] Preserve offline deletions until the server acknowledges them
 - [ ] Recover interrupted sync operations after app restart
 - [ ] Handle local/remote conflicts using a documented policy
@@ -130,7 +131,7 @@ Local Task Data           Sync Service
 2. The app commits the task change and its pending sync operation in one SQLite transaction.
 3. The UI reflects the committed local data.
 
-4. In development, the app sends queued operations in order when the mock API is reachable.
+4. In development, the app sends eligible queued operations in write order. A rejected or deferred operation blocks later changes to the same task.
 5. Each acknowledgement removes its operation from SQLite. A task becomes `synced` when all its operations have been acknowledged.
 
 ### Current local database implementation
@@ -141,12 +142,15 @@ Local Task Data           Sync Service
 - Schema version 2 adds `task_sync_operations`. Every create, edit, completion change, and delete records a pending operation in the same transaction. Deletes also retain the task tombstone (`deleted_at`).
 - The queue keeps each operation in write order, including repeated edits and create-then-delete sequences. The mock API uses stable operation IDs to apply each change once, even if the app loses an acknowledgement. Creates and updates carry full task snapshots. Deletes carry the task ID and deletion timestamp.
 - Version 1 upgrades queue existing live tasks as creates and existing tombstones as deletes. Untouched demo tasks stay outside the queue and retain their sample status labels.
+- Version 3 adds a persisted next-attempt timestamp to the queue. Existing pending operations are eligible immediately after the upgrade.
 
 ### Important synchronization decisions
 
 - **Local write first:** network failure must not undo a successfully saved local action.
 - **Idempotency:** operations should use stable IDs or idempotency keys to avoid duplicate effects during retries.
-- **Bounded retry:** retry transient errors with backoff; do not retry permanent validation errors indefinitely.
+- **Bounded retry.** Network errors, timeouts, and HTTP 408, 429, and 5xx responses retry with delays that start at five seconds and double up to five minutes. The queue keeps the attempt count, last error, and next attempt across restarts. Offline and background cancellations leave the attempt count alone.
+- **Permanent failures.** Other rejected HTTP requests stay in the queue with status `failed`. Task Details shows **Failed**, and **Retry failed sync** on the Tasks screen requeues the operations after the underlying issue is resolved.
+- **Sync feedback.** The Tasks screen shows active uploads, pending changes, scheduled retries, and failed changes, including queued deletes. It shows **Sync up to date** once the queue is clear. Task Details shows **Syncing** for the task currently uploading.
 - **Deletion tombstones:** retain deletion intent until the remote deletion is acknowledged.
 - **Conflict resolution:** document and test a deterministic policy. For the MVP, last-write-wins can be used with version/timestamp metadata, while noting the limitations of client clocks.
 - **Connectivity vs. reachability:** a device can be online while the API is unavailable; handle these states separately.
@@ -181,6 +185,7 @@ Local Task Data           Sync Service
 | `createdAt` | Timestamp of the local mutation |
 | `retryCount` | Number of failed attempts |
 | `lastError` | Optional diagnostic message |
+| `nextAttemptAt` | Earliest retry, as Unix time in milliseconds |
 | `status` | `pending`, `processing`, or `failed` |
 
 The exact schema may evolve during implementation. Database migrations should be considered whenever the persistent schema changes.
@@ -237,7 +242,7 @@ The debug app uses port `3001` on the development machine. For the Android emula
 
 Create or edit a task while the mock is stopped or the emulator is offline. Task Details shows **Pending**. Start the mock and restore the emulator's internet connection. The app sends queued changes only after NetInfo confirms internet reachability, even when the emulator can already reach the host's mock API. While online, it also checks every five seconds for pending work or a restarted mock. Task Details shows **Synced** after the mock acknowledges the last pending operation for that task.
 
-This development flow uploads local changes to the mock API. Retry backoff, remote downloads, and conflict resolution are separate milestones.
+To exercise retry backoff, stop the mock while the emulator stays online and create a task. After a failed upload, restart the mock. The task stays **Pending** until the scheduled retry receives an acknowledgement. The development flow uploads local changes. Remote downloads and conflict resolution are separate milestones.
 
 ---
 
