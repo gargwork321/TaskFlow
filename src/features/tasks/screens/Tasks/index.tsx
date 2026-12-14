@@ -50,6 +50,7 @@ import {
 } from '../../data/tasksRepository';
 import type { TaskListSnapshot } from '../../data/tasksRepository';
 import { useTaskSync } from '../../sync/useTaskSync';
+import type { ConnectionStatus } from '../../sync/useTaskSync';
 
 type TaskFilter = (typeof TASK_FILTERS)[number];
 type TasksStyles = ReturnType<typeof createTasksStyles>;
@@ -94,10 +95,17 @@ const formatChangeCount = (count: number) =>
 const formatPriority = (priority: TaskPriority) =>
   priority.charAt(0).toUpperCase() + priority.slice(1);
 
+const connectionLabels: Record<ConnectionStatus, string> = {
+  unknown: 'Connection unknown',
+  offline: 'Offline',
+  online: 'Online',
+};
+
 const getSyncMessage = (
   summary: TaskListSnapshot['sync'],
   syncing: boolean,
   unavailable: boolean,
+  online: boolean,
 ) => {
   if (syncing) {
     return 'Syncing changes…';
@@ -109,7 +117,7 @@ const getSyncMessage = (
     const retryMessage = summary.retrying > 0 ? ' · Retry scheduled' : '';
     return `${formatChangeCount(summary.pending)} pending${retryMessage}`;
   }
-  return summary.failed === 0 ? 'Sync up to date' : null;
+  return online && summary.failed === 0 ? 'Sync up to date' : null;
 };
 
 const isTaskPriority = (value: string): value is TaskPriority =>
@@ -279,14 +287,21 @@ const Tasks = () => {
     setTaskList(snapshot);
     setLoadError(false);
   }, []);
-  const { syncingTaskId, syncUnavailable, requestSync } = useTaskSync(
-    taskList !== null,
-    updateTaskList,
-  );
+  const { connectionStatus, syncingTaskId, syncUnavailable, requestSync } =
+    useTaskSync(taskList !== null, updateTaskList);
   const syncing = syncingTaskId !== null;
   const syncMessage = taskList
-    ? getSyncMessage(taskList.sync, syncing, syncUnavailable)
+    ? getSyncMessage(
+        taskList.sync,
+        syncing,
+        syncUnavailable,
+        connectionStatus === 'online',
+      )
     : null;
+  const connectionLabel = connectionLabels[connectionStatus];
+  const statusMessage = syncMessage
+    ? `${connectionLabel} · ${syncMessage}`
+    : connectionLabel;
   const failedCount = taskList?.sync.failed ?? 0;
   const loadingTasks = taskList === null && (!loadError || refreshing);
 
@@ -621,48 +636,41 @@ const Tasks = () => {
         </View>
       )}
 
-      {taskList && (
-        <View style={styles.feedbackPanel}>
-          <View style={styles.feedbackBody}>
-            {syncMessage && (
-              <View style={styles.feedbackLine}>
-                {syncing && (
-                  <ActivityIndicator
-                    size="small"
-                    color={theme.colors.primary}
-                  />
-                )}
-                <Text
-                  accessibilityLiveRegion="polite"
-                  style={[
-                    styles.feedbackText,
-                    syncUnavailable && !syncing && styles.feedbackError,
-                  ]}
-                >
-                  {syncMessage}
-                </Text>
-              </View>
+      <View style={styles.feedbackPanel}>
+        <View style={styles.feedbackBody}>
+          <View style={styles.feedbackLine}>
+            {syncing && (
+              <ActivityIndicator size="small" color={theme.colors.primary} />
             )}
-            {failedCount > 0 && (
-              <Text
-                accessibilityLiveRegion="polite"
-                style={[styles.feedbackText, styles.feedbackError]}
-              >
-                {formatChangeCount(failedCount)} failed to sync
-              </Text>
-            )}
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[
+                styles.feedbackText,
+                syncUnavailable && !syncing && styles.feedbackError,
+              ]}
+            >
+              {statusMessage}
+            </Text>
           </View>
           {failedCount > 0 && (
-            <Pressable
-              accessibilityRole="button"
-              onPress={retrySync}
-              style={styles.feedbackAction}
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[styles.feedbackText, styles.feedbackError]}
             >
-              <Text style={styles.feedbackActionText}>Retry failed sync</Text>
-            </Pressable>
+              {formatChangeCount(failedCount)} failed to sync
+            </Text>
           )}
         </View>
-      )}
+        {failedCount > 0 && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={retrySync}
+            style={styles.feedbackAction}
+          >
+            <Text style={styles.feedbackActionText}>Retry failed sync</Text>
+          </Pressable>
+        )}
+      </View>
 
       <FlatList
         contentContainerStyle={styles.listContent}

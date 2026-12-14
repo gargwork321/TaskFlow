@@ -31,12 +31,16 @@ const unverifiedConnection = {
 
 let renderer: ReactTestRenderer.ReactTestRenderer;
 let requestSync: ReturnType<typeof useTaskSync>['requestSync'];
+let connectionStatus: ReturnType<typeof useTaskSync>['connectionStatus'];
 let publishNetwork: (state: NetInfoState) => void;
 let previousAppState: typeof AppState.currentState;
 const onTaskListChanged = jest.fn();
 
-function SyncProbe() {
-  ({ requestSync } = useTaskSync(true, onTaskListChanged));
+function SyncProbe({ databaseReady = true }: { databaseReady?: boolean }) {
+  ({ requestSync, connectionStatus } = useTaskSync(
+    databaseReady,
+    onTaskListChanged,
+  ));
   return null;
 }
 
@@ -64,12 +68,17 @@ afterEach(async () => {
 });
 
 test('waits for confirmed internet access and shares a single sync run', async () => {
+  expect(connectionStatus).toBe('unknown');
   await act(async () => {
     publishNetwork(offline);
     requestSync();
+  });
+  expect(connectionStatus).toBe('offline');
+  await act(async () => {
     publishNetwork(unverifiedConnection);
     requestSync();
   });
+  expect(connectionStatus).toBe('unknown');
   expect(syncPendingTaskOperations).not.toHaveBeenCalled();
 
   let finishSync!: (changed: boolean) => void;
@@ -83,6 +92,7 @@ test('waits for confirmed internet access and shares a single sync run', async (
     publishNetwork({ ...unverifiedConnection, isInternetReachable: true });
     requestSync();
   });
+  expect(connectionStatus).toBe('online');
   expect(syncPendingTaskOperations).toHaveBeenCalledTimes(1);
 
   await act(async () => {
@@ -92,4 +102,24 @@ test('waits for confirmed internet access and shares a single sync run', async (
     requestSync();
   });
   expect(syncPendingTaskOperations).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    publishNetwork({ ...unverifiedConnection, isInternetReachable: false });
+    requestSync();
+  });
+  expect(connectionStatus).toBe('offline');
+  expect(syncPendingTaskOperations).toHaveBeenCalledTimes(2);
+});
+
+test('reports connectivity before the task database is ready', async () => {
+  await act(async () => {
+    renderer.update(<SyncProbe databaseReady={false} />);
+  });
+  await act(async () => {
+    publishNetwork({ ...unverifiedConnection, isInternetReachable: true });
+    requestSync();
+  });
+
+  expect(connectionStatus).toBe('online');
+  expect(syncPendingTaskOperations).not.toHaveBeenCalled();
 });

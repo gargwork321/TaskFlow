@@ -49,7 +49,7 @@ The task list shows newest tasks first by default. Due-date sorting shows the ea
 ### Offline-first behavior
 
 - [x] Perform core task operations without a network connection
-- [ ] Display online/offline status
+- [x] Display online/offline status
 - [x] Store pending synchronization work
 - [x] Upload pending changes to the development mock when it becomes reachable
 - [x] Retry transient failures safely
@@ -58,6 +58,8 @@ The task list shows newest tasks first by default. Due-date sorting shows the ea
 - [ ] Preserve offline deletions until the server acknowledges them
 - [ ] Recover interrupted sync operations after app restart
 - [ ] Handle local/remote conflicts using a documented policy
+
+The Tasks screen shows the device's internet status alongside any changes waiting to sync. Tasks remain available offline, and the status stays unknown until the device reports enough information to determine reachability.
 
 ### Quality and portfolio
 
@@ -259,7 +261,7 @@ npm run lint
 npx tsc --noEmit
 ```
 
-The suite covers task validation, search, status and priority filters, sorting, delete confirmation, pull-to-refresh, and SQLite CRUD and queue transactions. It also verifies reconnect behavior, persistence across database reopen, retry scheduling, and stable operation IDs. The tests use temporary SQLite files and mocked network responses. Metro, a simulator, and the mock sync server are unnecessary for this suite.
+The suite covers task validation, search, status and priority filters, sorting, delete confirmation, pull-to-refresh, connectivity feedback, and SQLite CRUD and queue transactions. It also verifies reconnect behavior, persistence across database reopen, retry scheduling, and stable operation IDs. The tests use temporary SQLite files and mocked network responses. Metro, a simulator, and the mock sync server are unnecessary for this suite.
 
 ## Project plan
 

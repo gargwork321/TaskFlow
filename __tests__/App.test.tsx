@@ -60,6 +60,12 @@ const lowPriorityTask: Task = {
 let renderer: ReactTestRenderer.ReactTestRenderer;
 let tasks: Task[];
 const requestSync = jest.fn();
+const taskSync = {
+  connectionStatus: 'online',
+  syncingTaskId: null,
+  syncUnavailable: false,
+  requestSync,
+} satisfies ReturnType<typeof useTaskSync>;
 const snapshot = () => ({
   tasks,
   sync: { pending: 0, failed: 0, retrying: 0 },
@@ -118,11 +124,7 @@ beforeEach(async () => {
     .mocked(initializeTasksDatabase)
     .mockImplementation(async () => snapshot());
   jest.mocked(getTaskList).mockImplementation(async () => snapshot());
-  jest.mocked(useTaskSync).mockReturnValue({
-    syncingTaskId: null,
-    syncUnavailable: false,
-    requestSync,
-  });
+  jest.mocked(useTaskSync).mockReturnValue(taskSync);
   await act(async () => {
     renderer = ReactTestRenderer.create(<App />);
   });
@@ -148,6 +150,26 @@ test('reloads saved tasks and requests sync on pull-to-refresh', async () => {
   expect(shows(activeTask.title)).toBe(false);
   expect(shows(completedTask.title)).toBe(true);
   expect(requestSync).toHaveBeenCalledTimes(1);
+});
+
+test('shows when the device is offline and changes are waiting to sync', async () => {
+  expect(shows('Online · Sync up to date')).toBe(true);
+
+  jest.mocked(useTaskSync).mockReturnValue({
+    ...taskSync,
+    connectionStatus: 'offline',
+  });
+  jest.mocked(initializeTasksDatabase).mockResolvedValue({
+    ...snapshot(),
+    sync: { pending: 2, failed: 0, retrying: 0 },
+  });
+
+  await act(async () => {
+    await getTaskListView().props.refreshControl.props.onRefresh();
+  });
+
+  expect(shows('Offline · 2 changes pending')).toBe(true);
+  expect(shows(activeTask.title)).toBe(true);
 });
 
 test('searches task titles and descriptions and combines search with status filters', async () => {
