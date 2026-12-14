@@ -26,15 +26,15 @@ jest.mock('../src/features/tasks/sync/useTaskSync', () => ({
   useTaskSync: jest.fn(),
 }));
 
-const taskDate = '2026-12-07T12:00:00.000Z';
 const activeTask: Task = {
   id: 'active',
   title: 'Pack suitcase',
   description: 'Bring a wool coat',
   priority: 'medium',
   isCompleted: false,
-  createdAt: taskDate,
-  updatedAt: taskDate,
+  dueDate: '2026-12-10T09:00:00.000Z',
+  createdAt: '2026-12-07T12:00:00.000Z',
+  updatedAt: '2026-12-09T12:00:00.000Z',
   syncStatus: 'pending',
 };
 const completedTask: Task = {
@@ -44,6 +44,8 @@ const completedTask: Task = {
   description: 'Book a seat',
   priority: 'high',
   isCompleted: true,
+  dueDate: '2026-12-10T08:00:00.000-02:00',
+  createdAt: '2026-12-09T12:00:00.000Z',
 };
 const lowPriorityTask: Task = {
   ...activeTask,
@@ -51,6 +53,8 @@ const lowPriorityTask: Task = {
   title: 'Pack a travel blanket',
   description: 'Bring a wool blanket',
   priority: 'low',
+  dueDate: undefined,
+  createdAt: '2026-12-08T12:00:00.000Z',
 };
 
 let renderer: ReactTestRenderer.ReactTestRenderer;
@@ -66,16 +70,16 @@ const shows = (message: string) =>
     .findAllByType(Text)
     .some(node => node.props.children === message);
 
-const press = async (label: string) => {
+const press = async (label: string, role = 'button') => {
   const button = renderer.root.findAll(
     node =>
-      node.props.accessibilityRole === 'button' &&
+      node.props.accessibilityRole === role &&
       typeof node.props.onPress === 'function' &&
       (node.props.accessibilityLabel === label ||
         node.findAllByType(Text).some(text => text.props.children === label)),
   )[0];
   if (!button) {
-    throw new Error(`Button "${label}" was not rendered.`);
+    throw new Error(`The ${role} "${label}" was not rendered.`);
   }
   await act(async () => {
     await button.props.onPress();
@@ -93,6 +97,19 @@ const typeText = async (label: string, value: string) => {
     input.props.onChangeText(value);
   });
 };
+
+const getTaskListView = () => {
+  const list = renderer.root
+    .findAllByType(FlatList)
+    .find(node => node.props.refreshControl);
+  if (!list) {
+    throw new Error('The task list was not rendered.');
+  }
+  return list;
+};
+
+const visibleTaskIds = () =>
+  getTaskListView().props.data.map((task: Task) => task.id);
 
 beforeEach(async () => {
   jest.clearAllMocks();
@@ -122,12 +139,7 @@ test('reloads saved tasks and requests sync on pull-to-refresh', async () => {
   expect(shows(activeTask.title)).toBe(true);
   expect(requestSync).not.toHaveBeenCalled();
   tasks = [completedTask];
-  const list = renderer.root
-    .findAllByType(FlatList)
-    .find(node => node.props.refreshControl);
-  if (!list) {
-    throw new Error('The task list refresh control was not rendered.');
-  }
+  const list = getTaskListView();
 
   await act(async () => {
     await list.props.refreshControl.props.onRefresh();
@@ -193,6 +205,44 @@ test('combines priority, search, and status filters and resets all three', async
   await press('High priority');
   await typeText('Search tasks', 'wool');
   expect(shows('No matching tasks')).toBe(true);
+});
+
+test('sorts tasks by creation date, due date, and priority', async () => {
+  const { id: medium } = activeTask;
+  const { id: high } = completedTask;
+  const { id: low } = lowPriorityTask;
+  expect(visibleTaskIds()).toEqual([high, low, medium]);
+
+  await press('Sort tasks');
+  await press('Earliest due date', 'radio');
+  expect(visibleTaskIds()).toEqual([medium, high, low]);
+
+  await press('Sort tasks');
+  await press('Highest priority', 'radio');
+  expect(visibleTaskIds()).toEqual([high, medium, low]);
+
+  await press('Sort tasks');
+  await press('Newest first', 'radio');
+  expect(visibleTaskIds()).toEqual([high, low, medium]);
+});
+
+test('retains the chosen sort order when applying and clearing filters', async () => {
+  await press('Sort tasks');
+  await press('Highest priority', 'radio');
+  await press('Medium priority');
+  await press('Low priority');
+  await typeText('Search tasks', 'wool');
+  await press('Active');
+  expect(visibleTaskIds()).toEqual([activeTask.id, lowPriorityTask.id]);
+
+  await press('Completed');
+  expect(shows('No matching tasks')).toBe(true);
+  await press('Clear filters');
+  expect(visibleTaskIds()).toEqual([
+    completedTask.id,
+    activeTask.id,
+    lowPriorityTask.id,
+  ]);
 });
 
 test('rejects a whitespace-only title and saves a valid task', async () => {

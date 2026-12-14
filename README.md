@@ -38,11 +38,13 @@ The project emphasizes:
 
 ### Search and organization
 
-- [ ] Search by title and description
-- [ ] Filter by completion status
+- [x] Search by title and description
+- [x] Filter by completion status
 - [x] Filter by one or more priorities
-- [ ] Sort by creation date, due date, and priority
+- [x] Sort by creation date, due date, and priority
 - [x] Display helpful empty and no-results states
+
+The task list shows newest tasks first by default. Due-date sorting shows the earliest deadlines first and puts tasks without a due date last. Priority sorting shows high-priority tasks first. Tasks with the same due date or priority appear newest first.
 
 ### Offline-first behavior
 
@@ -257,7 +259,7 @@ npm run lint
 npx tsc --noEmit
 ```
 
-The suite covers task validation, search, status and priority filters, delete confirmation, pull-to-refresh, and SQLite CRUD and queue transactions. It also verifies reconnect behavior, persistence across database reopen, retry scheduling, and stable operation IDs. The tests use temporary SQLite files and mocked network responses. Metro, a simulator, and the mock sync server are unnecessary for this suite.
+The suite covers task validation, search, status and priority filters, sorting, delete confirmation, pull-to-refresh, and SQLite CRUD and queue transactions. It also verifies reconnect behavior, persistence across database reopen, retry scheduling, and stable operation IDs. The tests use temporary SQLite files and mocked network responses. Metro, a simulator, and the mock sync server are unnecessary for this suite.
 
 ## Project plan
 

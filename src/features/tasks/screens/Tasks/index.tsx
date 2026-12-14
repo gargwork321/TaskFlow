@@ -5,6 +5,7 @@ import {
   Alert,
   Dimensions,
   FlatList,
+  Keyboard,
   Modal,
   Pressable,
   RefreshControl,
@@ -13,8 +14,10 @@ import {
   View,
 } from 'react-native';
 import {
+  ArrowDownUp,
   ArrowLeft,
   Bell,
+  Check,
   EllipsisVertical,
   FileText,
   Pencil,
@@ -54,6 +57,36 @@ type MenuPosition = { top: number; right: number };
 
 const emptyTaskList: Task[] = [];
 const priorityFilterOptions = [null, ...TASK_PRIORITIES] as const;
+const taskSortOptions = [
+  { value: 'createdAt', label: 'Newest first' },
+  { value: 'dueDate', label: 'Earliest due date' },
+  { value: 'priority', label: 'Highest priority' },
+] as const;
+type TaskSortOption = (typeof taskSortOptions)[number];
+
+const getSortTimestamp = (date: string | undefined, fallback: number) => {
+  const timestamp = Date.parse(date ?? '');
+  return Number.isNaN(timestamp) ? fallback : timestamp;
+};
+
+const compareByCreationDate = (first: Task, second: Task) =>
+  getSortTimestamp(second.createdAt, Number.MIN_SAFE_INTEGER) -
+  getSortTimestamp(first.createdAt, Number.MIN_SAFE_INTEGER);
+
+const taskSortComparators: Record<
+  TaskSortOption['value'],
+  (first: Task, second: Task) => number
+> = {
+  createdAt: compareByCreationDate,
+  dueDate: (first, second) =>
+    getSortTimestamp(first.dueDate, Number.MAX_SAFE_INTEGER) -
+      getSortTimestamp(second.dueDate, Number.MAX_SAFE_INTEGER) ||
+    compareByCreationDate(first, second),
+  priority: (first, second) =>
+    TASK_PRIORITIES.indexOf(second.priority) -
+      TASK_PRIORITIES.indexOf(first.priority) ||
+    compareByCreationDate(first, second),
+};
 
 const formatChangeCount = (count: number) =>
   `${count} ${count === 1 ? 'change' : 'changes'}`;
@@ -223,6 +256,10 @@ const Tasks = () => {
     [],
   );
   const [searchText, setSearchText] = useState('');
+  const [sortOption, setSortOption] = useState<TaskSortOption>(
+    taskSortOptions[0],
+  );
+  const [showSortMenu, setShowSortMenu] = useState(false);
   const [taskList, setTaskList] = useState<TaskListSnapshot | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -274,7 +311,7 @@ const Tasks = () => {
   const visibleTasks = useMemo(() => {
     const normalizedSearch = searchText.trim().toLowerCase();
 
-    return tasks.filter(task => {
+    const filteredTasks = tasks.filter(task => {
       const matchesFilter =
         filter === 'All' ||
         (filter === 'Active' && !task.isCompleted) ||
@@ -288,7 +325,9 @@ const Tasks = () => {
 
       return matchesFilter && matchesSearch && matchesPriority;
     });
-  }, [filter, searchText, selectedPriorities, tasks]);
+
+    return filteredTasks.sort(taskSortComparators[sortOption.value]);
+  }, [filter, searchText, selectedPriorities, sortOption, tasks]);
 
   const reportDatabaseError = (action: string, error: unknown) => {
     const message =
@@ -494,17 +533,33 @@ const Tasks = () => {
         })}
       </View>
 
-      <View style={styles.searchBox}>
-        <Search color={styles.searchIcon.color} size={20} />
-        <TextInput
-          accessibilityLabel="Search tasks"
-          style={styles.searchInput}
-          placeholder="Search tasks..."
-          placeholderTextColor={theme.colors.secondaryText}
-          value={searchText}
-          onChangeText={setSearchText}
-          returnKeyType="search"
-        />
+      <View style={styles.searchRow}>
+        <View style={styles.searchBox}>
+          <Search color={styles.searchIcon.color} size={20} />
+          <TextInput
+            accessibilityLabel="Search tasks"
+            style={styles.searchInput}
+            placeholder="Search tasks..."
+            placeholderTextColor={theme.colors.secondaryText}
+            value={searchText}
+            onChangeText={setSearchText}
+            returnKeyType="search"
+          />
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Sort tasks"
+          accessibilityState={{ expanded: showSortMenu }}
+          accessibilityValue={{ text: sortOption.label }}
+          onPress={() => {
+            Keyboard.dismiss();
+            setShowSortMenu(true);
+          }}
+          style={[styles.filterButton, styles.sortButton]}
+        >
+          <ArrowDownUp color={theme.colors.secondaryText} size={18} />
+          <Text style={styles.filterText}>Sort</Text>
+        </Pressable>
       </View>
 
       <View style={styles.priorityFilters}>
@@ -683,6 +738,44 @@ const Tasks = () => {
           <Plus color="#FFFFFF" size={30} strokeWidth={2.5} />
         </Pressable>
       )}
+      <Modal
+        animationType="fade"
+        onRequestClose={() => setShowSortMenu(false)}
+        transparent
+        visible={showSortMenu}
+      >
+        <View style={styles.sortOverlay}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close sort options"
+            onPress={() => setShowSortMenu(false)}
+            style={styles.menuBackdrop}
+          />
+          <View accessibilityViewIsModal style={styles.sortMenu}>
+            <Text accessibilityRole="header" style={styles.sortMenuTitle}>
+              Sort tasks
+            </Text>
+            {taskSortOptions.map(option => {
+              const selected = option.value === sortOption.value;
+              return (
+                <Pressable
+                  key={option.value}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                  onPress={() => {
+                    setSortOption(option);
+                    setShowSortMenu(false);
+                  }}
+                  style={styles.sortMenuOption}
+                >
+                  <Text style={styles.taskMenuText}>{option.label}</Text>
+                  {selected && <Check color={theme.colors.primary} size={18} />}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
       <Modal
         animationType="fade"
         onRequestClose={() => {
