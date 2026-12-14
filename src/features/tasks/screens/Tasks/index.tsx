@@ -53,9 +53,13 @@ type TasksStyles = ReturnType<typeof createTasksStyles>;
 type MenuPosition = { top: number; right: number };
 
 const emptyTaskList: Task[] = [];
+const priorityFilterOptions = [null, ...TASK_PRIORITIES] as const;
 
 const formatChangeCount = (count: number) =>
   `${count} ${count === 1 ? 'change' : 'changes'}`;
+
+const formatPriority = (priority: TaskPriority) =>
+  priority.charAt(0).toUpperCase() + priority.slice(1);
 
 const getSyncMessage = (
   summary: TaskListSnapshot['sync'],
@@ -182,7 +186,7 @@ const TaskItem = ({
                 ]}
               />
               <Text style={[styles.priorityText, { color: priorityColor }]}>
-                {item.priority.charAt(0).toUpperCase() + item.priority.slice(1)}
+                {formatPriority(item.priority)}
               </Text>
             </View>
             {item.dueDate && (
@@ -215,6 +219,9 @@ const Tasks = () => {
   const theme = useAppTheme();
   const styles = createTasksStyles(theme.colors);
   const [filter, setFilter] = useState<TaskFilter>('All');
+  const [selectedPriorities, setSelectedPriorities] = useState<TaskPriority[]>(
+    [],
+  );
   const [searchText, setSearchText] = useState('');
   const [taskList, setTaskList] = useState<TaskListSnapshot | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -275,10 +282,13 @@ const Tasks = () => {
       const matchesSearch =
         task.title.toLowerCase().includes(normalizedSearch) ||
         (task.description ?? '').toLowerCase().includes(normalizedSearch);
+      const matchesPriority =
+        selectedPriorities.length === 0 ||
+        selectedPriorities.includes(task.priority);
 
-      return matchesFilter && matchesSearch;
+      return matchesFilter && matchesSearch && matchesPriority;
     });
-  }, [filter, searchText, tasks]);
+  }, [filter, searchText, selectedPriorities, tasks]);
 
   const reportDatabaseError = (action: string, error: unknown) => {
     const message =
@@ -329,12 +339,17 @@ const Tasks = () => {
     }
   };
 
+  const clearFilters = () => {
+    setFilter('All');
+    setSelectedPriorities([]);
+    setSearchText('');
+  };
+
   const addTask = async (task: Task) => {
     try {
       await createTaskInDatabase(task);
       await reloadTaskList();
-      setFilter('All');
-      setSearchText('');
+      clearFilters();
       setShowCreateTask(false);
     } catch (error) {
       reportDatabaseError('save task', error);
@@ -415,9 +430,17 @@ const Tasks = () => {
     }
   };
 
-  const clearFilters = () => {
-    setFilter('All');
-    setSearchText('');
+  const togglePriorityFilter = (priority: TaskPriority | null) => {
+    if (priority === null) {
+      setSelectedPriorities([]);
+      return;
+    }
+
+    setSelectedPriorities(current =>
+      current.includes(priority)
+        ? current.filter(value => value !== priority)
+        : [...current, priority],
+    );
   };
 
   return (
@@ -452,7 +475,11 @@ const Tasks = () => {
               accessibilityRole="button"
               accessibilityState={{ selected }}
               onPress={() => setFilter(option)}
-              style={[styles.filterButton, selected && styles.selectedFilter]}
+              style={[
+                styles.filterButton,
+                styles.statusFilterButton,
+                selected && styles.selectedFilter,
+              ]}
             >
               <Text
                 style={[
@@ -478,6 +505,42 @@ const Tasks = () => {
           onChangeText={setSearchText}
           returnKeyType="search"
         />
+      </View>
+
+      <View style={styles.priorityFilters}>
+        {priorityFilterOptions.map(priority => {
+          const label =
+            priority === null ? 'All priorities' : formatPriority(priority);
+          const selected =
+            priority === null
+              ? selectedPriorities.length === 0
+              : selectedPriorities.includes(priority);
+          return (
+            <Pressable
+              key={priority ?? 'all'}
+              accessibilityRole="button"
+              accessibilityLabel={
+                priority === null ? label : `${label} priority`
+              }
+              accessibilityState={{ selected }}
+              onPress={() => togglePriorityFilter(priority)}
+              style={[
+                styles.filterButton,
+                styles.priorityFilterButton,
+                selected && styles.selectedFilter,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.filterText,
+                  selected && styles.selectedFilterText,
+                ]}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
       {loadError && !refreshing && (

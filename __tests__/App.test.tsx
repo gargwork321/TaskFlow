@@ -42,7 +42,15 @@ const completedTask: Task = {
   id: 'completed',
   title: 'Buy train ticket',
   description: 'Book a seat',
+  priority: 'high',
   isCompleted: true,
+};
+const lowPriorityTask: Task = {
+  ...activeTask,
+  id: 'low-priority',
+  title: 'Pack a travel blanket',
+  description: 'Bring a wool blanket',
+  priority: 'low',
 };
 
 let renderer: ReactTestRenderer.ReactTestRenderer;
@@ -88,7 +96,7 @@ const typeText = async (label: string, value: string) => {
 
 beforeEach(async () => {
   jest.clearAllMocks();
-  tasks = [activeTask, completedTask];
+  tasks = [activeTask, completedTask, lowPriorityTask];
   jest
     .mocked(initializeTasksDatabase)
     .mockImplementation(async () => snapshot());
@@ -146,10 +154,52 @@ test('searches task titles and descriptions and combines search with status filt
   expect(shows(completedTask.title)).toBe(true);
 });
 
+test('filters by one or more priorities and clears the priority selection', async () => {
+  await press('High priority');
+  expect(shows(completedTask.title)).toBe(true);
+  expect(shows(activeTask.title)).toBe(false);
+  expect(shows(lowPriorityTask.title)).toBe(false);
+
+  await press('Low priority');
+  expect(shows(completedTask.title)).toBe(true);
+  expect(shows(lowPriorityTask.title)).toBe(true);
+  expect(shows(activeTask.title)).toBe(false);
+
+  await press('High priority');
+  expect(shows(completedTask.title)).toBe(false);
+  expect(shows(lowPriorityTask.title)).toBe(true);
+
+  await press('All priorities');
+  expect(shows(activeTask.title)).toBe(true);
+  expect(shows(completedTask.title)).toBe(true);
+  expect(shows(lowPriorityTask.title)).toBe(true);
+});
+
+test('combines priority, search, and status filters and resets all three', async () => {
+  await press('Medium priority');
+  await typeText('Search tasks', ' WOOL ');
+  expect(shows(activeTask.title)).toBe(true);
+  expect(shows(completedTask.title)).toBe(false);
+  expect(shows(lowPriorityTask.title)).toBe(false);
+
+  await press('Completed');
+  expect(shows('No matching tasks')).toBe(true);
+
+  await press('Clear filters');
+  expect(shows(activeTask.title)).toBe(true);
+  expect(shows(completedTask.title)).toBe(true);
+  expect(shows(lowPriorityTask.title)).toBe(true);
+
+  await press('High priority');
+  await typeText('Search tasks', 'wool');
+  expect(shows('No matching tasks')).toBe(true);
+});
+
 test('rejects a whitespace-only title and saves a valid task', async () => {
   jest.mocked(createTask).mockImplementation(async task => {
     tasks = [task, ...tasks];
   });
+  await press('High priority');
   await press('Add task');
   await typeText('Task title', '   ');
   await press('Save');

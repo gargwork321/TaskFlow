@@ -62,9 +62,22 @@ export const createTasksStyles = (colors: {
       borderColor: colors.border,
       borderRadius: 15,
       borderWidth: 1,
-      flex: 1,
-      height: 48,
       justifyContent: 'center',
+    },
+    statusFilterButton: {
+      flex: 1,
+      minHeight: 48,
+    },
+    priorityFilters: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginBottom: 16,
+    },
+    priorityFilterButton: {
+      minHeight: 44,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
     },
     selectedFilter: {
       backgroundColor: APP_COLORS.accent,
