@@ -5,6 +5,7 @@ import {
   Alert,
   Dimensions,
   FlatList,
+  Keyboard,
   Modal,
   Pressable,
   RefreshControl,
@@ -13,8 +14,10 @@ import {
   View,
 } from 'react-native';
 import {
+  ArrowDownUp,
   ArrowLeft,
   Bell,
+  Check,
   EllipsisVertical,
   FileText,
   Pencil,
@@ -47,20 +50,62 @@ import {
 } from '../../data/tasksRepository';
 import type { TaskListSnapshot } from '../../data/tasksRepository';
 import { useTaskSync } from '../../sync/useTaskSync';
+import type { ConnectionStatus } from '../../sync/useTaskSync';
 
 type TaskFilter = (typeof TASK_FILTERS)[number];
 type TasksStyles = ReturnType<typeof createTasksStyles>;
 type MenuPosition = { top: number; right: number };
 
 const emptyTaskList: Task[] = [];
+const priorityFilterOptions = [null, ...TASK_PRIORITIES] as const;
+const taskSortOptions = [
+  { value: 'createdAt', label: 'Newest first' },
+  { value: 'dueDate', label: 'Earliest due date' },
+  { value: 'priority', label: 'Highest priority' },
+] as const;
+type TaskSortOption = (typeof taskSortOptions)[number];
+
+const getSortTimestamp = (date: string | undefined, fallback: number) => {
+  const timestamp = Date.parse(date ?? '');
+  return Number.isNaN(timestamp) ? fallback : timestamp;
+};
+
+const compareByCreationDate = (first: Task, second: Task) =>
+  getSortTimestamp(second.createdAt, Number.MIN_SAFE_INTEGER) -
+  getSortTimestamp(first.createdAt, Number.MIN_SAFE_INTEGER);
+
+const taskSortComparators: Record<
+  TaskSortOption['value'],
+  (first: Task, second: Task) => number
+> = {
+  createdAt: compareByCreationDate,
+  dueDate: (first, second) =>
+    getSortTimestamp(first.dueDate, Number.MAX_SAFE_INTEGER) -
+      getSortTimestamp(second.dueDate, Number.MAX_SAFE_INTEGER) ||
+    compareByCreationDate(first, second),
+  priority: (first, second) =>
+    TASK_PRIORITIES.indexOf(second.priority) -
+      TASK_PRIORITIES.indexOf(first.priority) ||
+    compareByCreationDate(first, second),
+};
 
 const formatChangeCount = (count: number) =>
   `${count} ${count === 1 ? 'change' : 'changes'}`;
+
+const formatPriority = (priority: TaskPriority) =>
+  priority.charAt(0).toUpperCase() + priority.slice(1);
+
+const connectionLabels: Record<ConnectionStatus, string> = {
+  unknown: 'Connection unknown',
+  offline: 'Offline',
+  online: 'Online',
+};
 
 const getSyncMessage = (
   summary: TaskListSnapshot['sync'],
   syncing: boolean,
   unavailable: boolean,
+  online: boolean,
 ) => {
   if (syncing) {
     return 'Syncing changes…';
@@ -72,7 +117,7 @@ const getSyncMessage = (
     const retryMessage = summary.retrying > 0 ? ' · Retry scheduled' : '';
     return `${formatChangeCount(summary.pending)} pending${retryMessage}`;
   }
-  return summary.failed === 0 ? 'Sync up to date' : null;
+  return online && summary.failed === 0 ? 'Sync up to date' : null;
 };
 
 const isTaskPriority = (value: string): value is TaskPriority =>
@@ -182,7 +227,7 @@ const TaskItem = ({
                 ]}
               />
               <Text style={[styles.priorityText, { color: priorityColor }]}>
-                {item.priority.charAt(0).toUpperCase() + item.priority.slice(1)}
+                {formatPriority(item.priority)}
               </Text>
             </View>
             {item.dueDate && (
@@ -215,7 +260,14 @@ const Tasks = () => {
   const theme = useAppTheme();
   const styles = createTasksStyles(theme.colors);
   const [filter, setFilter] = useState<TaskFilter>('All');
+  const [selectedPriorities, setSelectedPriorities] = useState<TaskPriority[]>(
+    [],
+  );
   const [searchText, setSearchText] = useState('');
+  const [sortOption, setSortOption] = useState<TaskSortOption>(
+    taskSortOptions[0],
+  );
+  const [showSortMenu, setShowSortMenu] = useState(false);
   const [taskList, setTaskList] = useState<TaskListSnapshot | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -235,14 +287,21 @@ const Tasks = () => {
     setTaskList(snapshot);
     setLoadError(false);
   }, []);
-  const { syncingTaskId, syncUnavailable, requestSync } = useTaskSync(
-    taskList !== null,
-    updateTaskList,
-  );
+  const { connectionStatus, syncingTaskId, syncUnavailable, requestSync } =
+    useTaskSync(taskList !== null, updateTaskList);
   const syncing = syncingTaskId !== null;
   const syncMessage = taskList
-    ? getSyncMessage(taskList.sync, syncing, syncUnavailable)
+    ? getSyncMessage(
+        taskList.sync,
+        syncing,
+        syncUnavailable,
+        connectionStatus === 'online',
+      )
     : null;
+  const connectionLabel = connectionLabels[connectionStatus];
+  const statusMessage = syncMessage
+    ? `${connectionLabel} · ${syncMessage}`
+    : connectionLabel;
   const failedCount = taskList?.sync.failed ?? 0;
   const loadingTasks = taskList === null && (!loadError || refreshing);
 
@@ -267,7 +326,7 @@ const Tasks = () => {
   const visibleTasks = useMemo(() => {
     const normalizedSearch = searchText.trim().toLowerCase();
 
-    return tasks.filter(task => {
+    const filteredTasks = tasks.filter(task => {
       const matchesFilter =
         filter === 'All' ||
         (filter === 'Active' && !task.isCompleted) ||
@@ -275,10 +334,15 @@ const Tasks = () => {
       const matchesSearch =
         task.title.toLowerCase().includes(normalizedSearch) ||
         (task.description ?? '').toLowerCase().includes(normalizedSearch);
+      const matchesPriority =
+        selectedPriorities.length === 0 ||
+        selectedPriorities.includes(task.priority);
 
-      return matchesFilter && matchesSearch;
+      return matchesFilter && matchesSearch && matchesPriority;
     });
-  }, [filter, searchText, tasks]);
+
+    return filteredTasks.sort(taskSortComparators[sortOption.value]);
+  }, [filter, searchText, selectedPriorities, sortOption, tasks]);
 
   const reportDatabaseError = (action: string, error: unknown) => {
     const message =
@@ -329,12 +393,17 @@ const Tasks = () => {
     }
   };
 
+  const clearFilters = () => {
+    setFilter('All');
+    setSelectedPriorities([]);
+    setSearchText('');
+  };
+
   const addTask = async (task: Task) => {
     try {
       await createTaskInDatabase(task);
       await reloadTaskList();
-      setFilter('All');
-      setSearchText('');
+      clearFilters();
       setShowCreateTask(false);
     } catch (error) {
       reportDatabaseError('save task', error);
@@ -415,9 +484,17 @@ const Tasks = () => {
     }
   };
 
-  const clearFilters = () => {
-    setFilter('All');
-    setSearchText('');
+  const togglePriorityFilter = (priority: TaskPriority | null) => {
+    if (priority === null) {
+      setSelectedPriorities([]);
+      return;
+    }
+
+    setSelectedPriorities(current =>
+      current.includes(priority)
+        ? current.filter(value => value !== priority)
+        : [...current, priority],
+    );
   };
 
   return (
@@ -452,7 +529,11 @@ const Tasks = () => {
               accessibilityRole="button"
               accessibilityState={{ selected }}
               onPress={() => setFilter(option)}
-              style={[styles.filterButton, selected && styles.selectedFilter]}
+              style={[
+                styles.filterButton,
+                styles.statusFilterButton,
+                selected && styles.selectedFilter,
+              ]}
             >
               <Text
                 style={[
@@ -467,17 +548,69 @@ const Tasks = () => {
         })}
       </View>
 
-      <View style={styles.searchBox}>
-        <Search color={styles.searchIcon.color} size={20} />
-        <TextInput
-          accessibilityLabel="Search tasks"
-          style={styles.searchInput}
-          placeholder="Search tasks..."
-          placeholderTextColor={theme.colors.secondaryText}
-          value={searchText}
-          onChangeText={setSearchText}
-          returnKeyType="search"
-        />
+      <View style={styles.searchRow}>
+        <View style={styles.searchBox}>
+          <Search color={styles.searchIcon.color} size={20} />
+          <TextInput
+            accessibilityLabel="Search tasks"
+            style={styles.searchInput}
+            placeholder="Search tasks..."
+            placeholderTextColor={theme.colors.secondaryText}
+            value={searchText}
+            onChangeText={setSearchText}
+            returnKeyType="search"
+          />
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Sort tasks"
+          accessibilityState={{ expanded: showSortMenu }}
+          accessibilityValue={{ text: sortOption.label }}
+          onPress={() => {
+            Keyboard.dismiss();
+            setShowSortMenu(true);
+          }}
+          style={[styles.filterButton, styles.sortButton]}
+        >
+          <ArrowDownUp color={theme.colors.secondaryText} size={18} />
+          <Text style={styles.filterText}>Sort</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.priorityFilters}>
+        {priorityFilterOptions.map(priority => {
+          const label =
+            priority === null ? 'All priorities' : formatPriority(priority);
+          const selected =
+            priority === null
+              ? selectedPriorities.length === 0
+              : selectedPriorities.includes(priority);
+          return (
+            <Pressable
+              key={priority ?? 'all'}
+              accessibilityRole="button"
+              accessibilityLabel={
+                priority === null ? label : `${label} priority`
+              }
+              accessibilityState={{ selected }}
+              onPress={() => togglePriorityFilter(priority)}
+              style={[
+                styles.filterButton,
+                styles.priorityFilterButton,
+                selected && styles.selectedFilter,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.filterText,
+                  selected && styles.selectedFilterText,
+                ]}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
       {loadError && !refreshing && (
@@ -503,48 +636,41 @@ const Tasks = () => {
         </View>
       )}
 
-      {taskList && (
-        <View style={styles.feedbackPanel}>
-          <View style={styles.feedbackBody}>
-            {syncMessage && (
-              <View style={styles.feedbackLine}>
-                {syncing && (
-                  <ActivityIndicator
-                    size="small"
-                    color={theme.colors.primary}
-                  />
-                )}
-                <Text
-                  accessibilityLiveRegion="polite"
-                  style={[
-                    styles.feedbackText,
-                    syncUnavailable && !syncing && styles.feedbackError,
-                  ]}
-                >
-                  {syncMessage}
-                </Text>
-              </View>
+      <View style={styles.feedbackPanel}>
+        <View style={styles.feedbackBody}>
+          <View style={styles.feedbackLine}>
+            {syncing && (
+              <ActivityIndicator size="small" color={theme.colors.primary} />
             )}
-            {failedCount > 0 && (
-              <Text
-                accessibilityLiveRegion="polite"
-                style={[styles.feedbackText, styles.feedbackError]}
-              >
-                {formatChangeCount(failedCount)} failed to sync
-              </Text>
-            )}
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[
+                styles.feedbackText,
+                syncUnavailable && !syncing && styles.feedbackError,
+              ]}
+            >
+              {statusMessage}
+            </Text>
           </View>
           {failedCount > 0 && (
-            <Pressable
-              accessibilityRole="button"
-              onPress={retrySync}
-              style={styles.feedbackAction}
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[styles.feedbackText, styles.feedbackError]}
             >
-              <Text style={styles.feedbackActionText}>Retry failed sync</Text>
-            </Pressable>
+              {formatChangeCount(failedCount)} failed to sync
+            </Text>
           )}
         </View>
-      )}
+        {failedCount > 0 && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={retrySync}
+            style={styles.feedbackAction}
+          >
+            <Text style={styles.feedbackActionText}>Retry failed sync</Text>
+          </Pressable>
+        )}
+      </View>
 
       <FlatList
         contentContainerStyle={styles.listContent}
@@ -620,6 +746,44 @@ const Tasks = () => {
           <Plus color="#FFFFFF" size={30} strokeWidth={2.5} />
         </Pressable>
       )}
+      <Modal
+        animationType="fade"
+        onRequestClose={() => setShowSortMenu(false)}
+        transparent
+        visible={showSortMenu}
+      >
+        <View style={styles.sortOverlay}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close sort options"
+            onPress={() => setShowSortMenu(false)}
+            style={styles.menuBackdrop}
+          />
+          <View accessibilityViewIsModal style={styles.sortMenu}>
+            <Text accessibilityRole="header" style={styles.sortMenuTitle}>
+              Sort tasks
+            </Text>
+            {taskSortOptions.map(option => {
+              const selected = option.value === sortOption.value;
+              return (
+                <Pressable
+                  key={option.value}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                  onPress={() => {
+                    setSortOption(option);
+                    setShowSortMenu(false);
+                  }}
+                  style={styles.sortMenuOption}
+                >
+                  <Text style={styles.taskMenuText}>{option.label}</Text>
+                  {selected && <Check color={theme.colors.primary} size={18} />}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
       <Modal
         animationType="fade"
         onRequestClose={() => {
