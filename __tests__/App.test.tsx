@@ -654,3 +654,242 @@ test('deletes a task only after confirmation', async () => {
   expect(deleteTask).toHaveBeenCalledWith(activeTask.id);
   expect(shows(activeTask.title)).toBe(false);
 });
+
+test('Stats updates status counts and completion after task edits and incoming sync', async () => {
+  const duePast = new Date(Date.now() - 86_400_000).toISOString();
+  const dueFuture = new Date(Date.now() + 86_400_000).toISOString();
+  const future = { ...lowPriorityTask, id: 'future', dueDate: dueFuture };
+  tasks = [
+    { ...activeTask, dueDate: duePast },
+    { ...completedTask, dueDate: duePast },
+    lowPriorityTask,
+    future,
+  ];
+  jest.mocked(updateTaskFields).mockImplementation(async (id, updates) => {
+    tasks = tasks.map(task =>
+      task.id === id ? { ...task, ...updates } : task,
+    );
+  });
+  jest.mocked(deleteTask).mockImplementation(async id => {
+    tasks = tasks.filter(task => task.id !== id);
+  });
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  await act(async () => {
+    await getTaskListView().props.refreshControl.props.onRefresh();
+  });
+
+  const expectStats = (
+    total: number,
+    active: number,
+    completed: number,
+    overdue: number,
+    rate: number,
+  ) => {
+    for (const label of [
+      `Total tasks, ${total}`,
+      `Active tasks, ${active}`,
+      `Completed tasks, ${completed}`,
+      `Overdue tasks, ${overdue}`,
+    ]) {
+      expect(
+        renderer.root.findAll(node => node.props.accessibilityLabel === label)
+          .length,
+      ).toBeGreaterThan(0);
+    }
+    const progress = renderer.root.findAll(
+      node => node.props.accessibilityRole === 'progressbar',
+    )[0];
+    expect(progress?.props.accessibilityValue.now).toBe(rate);
+    expect(shows(`${rate}%`)).toBe(true);
+  };
+
+  await press('Stats');
+  expectStats(4, 3, 1, 1, 25);
+
+  await press('Tasks');
+  await press(`View details for ${activeTask.title}`);
+  await press('Mark as Completed');
+  await press('Back to tasks');
+  await press('Stats');
+  expectStats(4, 2, 2, 0, 50);
+
+  await press('Tasks');
+  await press(`View details for ${completedTask.title}`);
+  await press('Delete');
+  await act(async () => {
+    alert.mock.lastCall?.[2]
+      ?.find(button => button.text === 'Delete')
+      ?.onPress?.();
+  });
+  expect(deleteTask).toHaveBeenCalledWith(completedTask.id);
+  await press('Stats');
+  expectStats(3, 2, 1, 0, 33);
+
+  tasks = tasks.filter(task => task.id !== future.id);
+  const syncListener = jest.mocked(useTaskSync).mock.lastCall?.[1];
+  await act(async () => {
+    syncListener?.(snapshot());
+  });
+  expectStats(2, 1, 1, 0, 50);
+});
+
+test('Stats shows loading, retries a load error, and handles an empty task list', async () => {
+  let rejectInitialLoad: ((reason: Error) => void) | undefined;
+  jest.mocked(initializeTasksDatabase).mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectInitialLoad = reject;
+      }),
+  );
+  await act(async () => {
+    renderer.unmount();
+  });
+  await act(async () => {
+    renderer = ReactTestRenderer.create(<App />);
+  });
+  await press('Stats');
+  expect(shows('Loading stats…')).toBe(true);
+
+  await act(async () => {
+    rejectInitialLoad?.(new Error('Database unavailable'));
+  });
+  expect(shows('Could not load stats.')).toBe(true);
+
+  tasks = [];
+  await press('Retry loading stats');
+  expect(shows('Could not load stats.')).toBe(false);
+  expect(shows('No tasks yet.')).toBe(true);
+  expect(
+    renderer.root.findAll(
+      node => node.props.accessibilityLabel === 'Total tasks, 0',
+    ).length,
+  ).toBeGreaterThan(0);
+});
+
+test('Stats breaks down saved tasks and returns from Task Details to the matching list', async () => {
+  const now = new Date(2026, 11, 15, 12);
+  jest.spyOn(Date, 'now').mockReturnValue(now.getTime());
+  const due = (days: number, hours: number) =>
+    new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + days,
+      hours,
+    ).toISOString();
+  const upcoming = {
+    ...activeTask,
+    id: 'upcoming',
+    title: 'Upcoming task',
+    priority: 'high' as const,
+    dueDate: due(7, 23),
+    list: 'Custom list',
+  };
+  tasks = [
+    { ...activeTask, dueDate: due(0, 9), list: 'Work' },
+    { ...completedTask, dueDate: due(0, 9), list: 'Work' },
+    { ...lowPriorityTask, dueDate: due(0, 17) },
+    upcoming,
+    { ...upcoming, id: 'later', title: 'Later task', dueDate: due(8, 0) },
+    { ...lowPriorityTask, id: 'undated', list: 'Personal' },
+  ];
+  jest.mocked(updateTaskFields).mockImplementation(async (id, updates) => {
+    tasks = tasks.map(task =>
+      task.id === id ? { ...task, ...updates } : task,
+    );
+  });
+  await act(async () => {
+    await getTaskListView().props.refreshControl.props.onRefresh();
+  });
+  await press('Stats');
+
+  const taskIds = () =>
+    renderer.root
+      .findAllByType(FlatList)
+      .find(list => list.props.accessibilityLabel === 'Tasks in this breakdown')
+      ?.props.data.map((task: Task) => task.id);
+  const openGroup = async (label: string, ids: string[]) => {
+    await press(label);
+    expect(taskIds()).toEqual(ids);
+  };
+  await openGroup('Medium, 1 active · 1 overdue', [activeTask.id]);
+  await press('Back to stats');
+  await openGroup('Work, 1 active · 1 completed', [
+    activeTask.id,
+    completedTask.id,
+  ]);
+  await press('Back to stats');
+  await openGroup('No list, 1 active · 0 completed', [lowPriorityTask.id]);
+  await press('Back to stats');
+  await openGroup('Due today, 1 task', [lowPriorityTask.id]);
+  await press('Back to stats');
+  await openGroup('No date, 1 task', ['undated']);
+  await press('Back to stats');
+  await openGroup('Next 7 days, 1 task', [upcoming.id]);
+  await press(`Open task ${upcoming.title}`);
+  expect(shows('Task Details')).toBe(true);
+  await press('Mark as Completed');
+  await press('Back to matching tasks');
+  expect(taskIds()).toEqual([]);
+  expect(shows('No matching tasks.')).toBe(true);
+  await press('Back to stats');
+  await openGroup(
+    'Total tasks, 6',
+    tasks.map(task => task.id),
+  );
+});
+
+test('Stats shows zero-count days, switches completion ranges, and opens a day', async () => {
+  const local = (day: number, hour = 10) => new Date(2026, 11, day, hour);
+  jest.spyOn(Date, 'now').mockReturnValue(local(15, 12).getTime());
+  const completedOn = (day: number, id: string) => ({
+    ...completedTask,
+    id,
+    title: `Completed ${id}`,
+    completedAt: local(day).toISOString(),
+  });
+  tasks = [
+    completedOn(15, 'today'),
+    completedOn(9, 'week-start'),
+    completedOn(8, 'older'),
+    completedOn(-15, 'outside'),
+    completedTask,
+    { ...activeTask, completedAt: local(15).toISOString() },
+    { ...completedOn(15, 'future'), completedAt: local(15, 18).toISOString() },
+  ];
+  await act(async () => {
+    await getTaskListView().props.refreshControl.props.onRefresh();
+  });
+  await press('Stats');
+
+  const chartDays = () => [
+    ...new Set<string>(
+      renderer.root
+        .findAll(node =>
+          /, \d+ completions?$/.test(node.props.accessibilityLabel ?? ''),
+        )
+        .map(node => node.props.accessibilityLabel),
+    ),
+  ];
+  const dayLabel = (day: number) =>
+    local(day).toLocaleDateString(undefined, { dateStyle: 'full' });
+
+  expect(shows('Completion trends')).toBe(true);
+  expect(chartDays()).toHaveLength(7);
+  expect(chartDays()[0]).toBe(`${dayLabel(9)}, 1 completion`);
+  expect(shows('2 tasks completed')).toBe(true);
+  await press(`${dayLabel(14)}, 0 completions`);
+  expect(shows('No matching tasks.')).toBe(true);
+  await press('Back to stats');
+
+  await press('Last 30 days');
+  expect(chartDays()).toHaveLength(30);
+  expect(shows('3 tasks completed')).toBe(true);
+  await press(`${dayLabel(8)}, 1 completion`);
+  const dayTasks = renderer.root
+    .findAllByType(FlatList)
+    .find(list => list.props.accessibilityLabel === 'Tasks in this breakdown')
+    ?.props.data;
+  expect(dayTasks.map((task: Task) => task.id)).toEqual(['older']);
+  await press('Back to stats');
+  expect(chartDays()).toHaveLength(30);
+});

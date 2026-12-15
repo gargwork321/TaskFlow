@@ -653,7 +653,7 @@ test('upgrades a version-three device database and a legacy server without losin
   await repository.createTask(local);
   const [queued] = await repository.listReadyTaskSyncOperations(Date.now());
   sqlite.exec(
-    'DROP TABLE task_sync_feed; DROP TABLE task_sync_versions; ALTER TABLE tasks DROP COLUMN recurrence; PRAGMA user_version = 3;',
+    'DROP TABLE task_sync_feed; DROP TABLE task_sync_versions; ALTER TABLE tasks DROP COLUMN recurrence; ALTER TABLE tasks DROP COLUMN completed_at; PRAGMA user_version = 3;',
   );
 
   const legacy = new DatabaseSync(join(directory, 'remote.db'));
@@ -739,4 +739,71 @@ test('advances a monthly task once per occurrence and syncs the next occurrence'
       dueDate: new Date(2027, 2, 31, 10).toISOString(),
     }),
   );
+});
+
+test('upgrades legacy completions and syncs known completion times through reopen and edits', async () => {
+  jest.useFakeTimers({ now: new Date(date) });
+  let repository = reopenRepository();
+  const legacy = {
+    ...createTask('legacy', 'Legacy completion'),
+    isCompleted: true,
+  };
+  await repository.initializeTasksDatabase([legacy]);
+  sqlite.exec(
+    'ALTER TABLE tasks DROP COLUMN completed_at; PRAGMA user_version = 5;',
+  );
+
+  repository = reopenRepository();
+  const migrated = await repository.initializeTasksDatabase([legacy]);
+  expect(migrated.tasks[0].isCompleted).toBe(true);
+  expect(migrated.tasks[0].completedAt).toBeUndefined();
+  await repository.updateTaskFields(legacy.id, { title: 'Edited legacy task' });
+  expect((await repository.getTaskList()).tasks[0].completedAt).toBeUndefined();
+
+  const task = createTask('timed-completion', 'New task');
+  await repository.createTask(task);
+  const completedAt = '2026-12-07T12:01:00.000Z';
+  jest.setSystemTime(new Date(completedAt));
+  await repository.updateTaskFields(task.id, { isCompleted: true });
+  jest.setSystemTime(new Date('2026-12-07T12:02:00.000Z'));
+  await repository.saveTask({
+    ...task,
+    title: 'Edited after completion',
+    isCompleted: true,
+  });
+  expect((await repository.getTaskList()).tasks[0].completedAt).toBe(
+    completedAt,
+  );
+
+  repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  globalThis.fetch = jest.fn(openMockApi());
+  await sync();
+  expect(remoteSnapshot(task.id).completedAt).toBe(completedAt);
+  expect((await repository.getTaskList()).tasks[0].completedAt).toBe(
+    completedAt,
+  );
+
+  const remoteCompletedAt = '2026-12-07T12:03:00.000Z';
+  await sendRemoteOperation(globalThis.fetch, 'create', {
+    ...createTask('remote-completion', 'Completed remotely'),
+    isCompleted: true,
+    completedAt: remoteCompletedAt,
+    updatedAt: remoteCompletedAt,
+  });
+  await download();
+  expect(
+    (await repository.getTaskList()).tasks.find(
+      item => item.id === 'remote-completion',
+    )?.completedAt,
+  ).toBe(remoteCompletedAt);
+
+  jest.setSystemTime(new Date('2026-12-07T12:04:00.000Z'));
+  await repository.updateTaskFields(task.id, { isCompleted: false });
+  await sync();
+  expect(
+    (await repository.getTaskList()).tasks.find(item => item.id === task.id)
+      ?.completedAt,
+  ).toBeUndefined();
+  expect(remoteSnapshot(task.id).completedAt).toBeUndefined();
 });

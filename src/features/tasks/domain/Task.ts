@@ -10,6 +10,7 @@ export interface Task {
   description?: string;
   priority: TaskPriority;
   isCompleted: boolean;
+  completedAt?: string;
   dueDate?: string;
   createdAt: string;
   updatedAt: string;

@@ -11,7 +11,7 @@ import CreateTask from '../CreateTask';
 import { confirmDeleteTask, reportDatabaseError } from '../taskActions';
 import TaskDetails from './index';
 
-type TaskDetailsModalProps = {
+type TaskDetailsProps = {
   task: Task;
   backLabel: string;
   isSyncing?: boolean;
@@ -19,13 +19,13 @@ type TaskDetailsModalProps = {
   onTaskChanged: () => Promise<void>;
 };
 
-const TaskDetailsModal = ({
+export const TaskDetailsContent = ({
   task,
   backLabel,
   isSyncing = false,
   onClose,
   onTaskChanged,
-}: TaskDetailsModalProps) => {
+}: TaskDetailsProps) => {
   const [editing, setEditing] = useState<'task' | 'date' | null>(null);
 
   const updateDetails = async (updates: Partial<Task>) => {
@@ -90,50 +90,50 @@ const TaskDetailsModal = ({
     updateDetails({ dueDate: date.toISOString(), recurrence });
   };
 
-  return (
-    <Modal
-      animationType="slide"
-      onRequestClose={onClose}
-      presentationStyle="fullScreen"
-      visible
-    >
-      {editing ? (
-        <CreateTask
-          initialTask={task}
-          pickingDueDate={editing === 'date'}
-          onCancel={onClose}
-          onSave={saveEdits}
-        />
-      ) : (
-        <TaskDetails
-          task={task}
-          backLabel={backLabel}
-          isSyncing={isSyncing}
-          onBack={onClose}
-          onEdit={() => setEditing('task')}
-          onSchedule={schedule}
-          onPickDate={() => setEditing('date')}
-          onDelete={() =>
-            confirmDeleteTask(task, async () => {
-              await onTaskChanged();
-              onClose();
-            })
-          }
-          onDuplicate={duplicate}
-          onToggleComplete={() =>
-            updateDetails({ isCompleted: !task.isCompleted })
-          }
-          onMoveTo={list => updateDetails({ list })}
-          onSetReminder={reminder => {
-            if (reminder !== 'None') {
-              askForTaskReminderPermission();
-            }
-            updateDetails({ reminder });
-          }}
-        />
-      )}
-    </Modal>
+  return editing ? (
+    <CreateTask
+      initialTask={task}
+      pickingDueDate={editing === 'date'}
+      onCancel={onClose}
+      onSave={saveEdits}
+    />
+  ) : (
+    <TaskDetails
+      task={task}
+      backLabel={backLabel}
+      isSyncing={isSyncing}
+      onBack={onClose}
+      onEdit={() => setEditing('task')}
+      onSchedule={schedule}
+      onPickDate={() => setEditing('date')}
+      onDelete={() =>
+        confirmDeleteTask(task, async () => {
+          await onTaskChanged();
+          onClose();
+        })
+      }
+      onDuplicate={duplicate}
+      onToggleComplete={() => updateDetails({ isCompleted: !task.isCompleted })}
+      onMoveTo={list => updateDetails({ list })}
+      onSetReminder={reminder => {
+        if (reminder !== 'None') {
+          askForTaskReminderPermission();
+        }
+        updateDetails({ reminder });
+      }}
+    />
   );
 };
+
+const TaskDetailsModal = (props: TaskDetailsProps) => (
+  <Modal
+    animationType="slide"
+    onRequestClose={props.onClose}
+    presentationStyle="fullScreen"
+    visible
+  >
+    <TaskDetailsContent {...props} />
+  </Modal>
+);
 
 export default TaskDetailsModal;
