@@ -35,11 +35,18 @@ import {
   TASK_REMINDERS,
   TASK_WEEKDAYS,
 } from '../../constants/taskConstants';
+import {
+  TASK_REPEAT_FREQUENCIES,
+  type TaskRecurrence,
+} from '../../domain/taskRecurrence';
+import { askForTaskReminderPermission } from '../../reminders/taskReminders';
 
 type CreateTaskProps = {
   onCancel: () => void;
   onSave: (task: Task) => void;
   initialTask?: Task;
+  defaultDueDate?: Date;
+  pickingDueDate?: boolean;
 };
 
 type DropdownOption = { label: string; value: string };
@@ -48,6 +55,13 @@ const taskLists: DropdownOption[] = TASK_LISTS.map(value => ({
   label: value,
   value,
 }));
+const repeatValues = ['Never', ...TASK_REPEAT_FREQUENCIES] as const;
+const repeatOptions = repeatValues.map(value => ({
+  label: value,
+  value,
+}));
+type RepeatOption = (typeof repeatOptions)[number];
+
 const reminders: DropdownOption[] = TASK_REMINDERS.map(value => ({
   label: value,
   value,
@@ -100,7 +114,13 @@ const isValidDate = (value: string) => {
 const isValidTime = (value: string) =>
   /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 
-const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
+const CreateTask = ({
+  onCancel,
+  onSave,
+  initialTask,
+  defaultDueDate,
+  pickingDueDate = false,
+}: CreateTaskProps) => {
   const theme = useAppTheme();
   const styles = createCreateTaskStyles(theme.colors);
   const descriptionInput = useRef<ComponentRef<typeof TextInput>>(null);
@@ -119,6 +139,8 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
   const [dueDate, setDueDate] = useState(
     initialDueDate && !Number.isNaN(initialDueDate.getTime())
       ? formatDate(initialDueDate)
+      : defaultDueDate
+      ? formatDate(defaultDueDate)
       : '',
   );
   const [dueTime, setDueTime] = useState(
@@ -130,10 +152,10 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
       : '',
   );
   const [calendarMonth, setCalendarMonth] = useState(() => {
-    const date = initialDueDate ?? new Date();
+    const date = initialDueDate ?? defaultDueDate ?? new Date();
     return new Date(date.getFullYear(), date.getMonth(), 1);
   });
-  const [showCalendar, setShowCalendar] = useState(false);
+  const [showCalendar, setShowCalendar] = useState(pickingDueDate);
   const [showTimePicker, setShowTimePicker] = useState(false);
   const [timePickerStep, setTimePickerStep] = useState<TimePickerStep>('hour');
   const [selectedTime, setSelectedTime] = useState(() => {
@@ -147,6 +169,9 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
   });
   const [taskList, setTaskList] = useState(
     initialTask?.list ?? taskLists[0].value,
+  );
+  const [repeat, setRepeat] = useState<RepeatOption['value']>(
+    initialTask?.recurrence?.frequency ?? 'Never',
   );
   const [reminder, setReminder] = useState(
     initialTask?.reminder ?? reminders[0].value,
@@ -176,7 +201,13 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
       return;
     }
 
+    if (repeat !== 'Never' && !dueDate) {
+      setError('Add a due date to repeat this task.');
+      return;
+    }
+
     const now = new Date().toISOString();
+    const id = initialTask?.id ?? `task-${Date.now()}`;
     const dueDateTime = dueDate
       ? (() => {
           const [year, month, day] = dueDate.split('-').map(Number);
@@ -186,9 +217,23 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
           return new Date(year, month - 1, day, hours, minutes).toISOString();
         })()
       : undefined;
+    let recurrence: TaskRecurrence | undefined;
+    if (repeat !== 'Never' && dueDateTime) {
+      const previous = initialTask?.recurrence;
+      const sameDate = initialDueDate && formatDate(initialDueDate) === dueDate;
+      recurrence = {
+        frequency: repeat,
+        seriesId: previous?.seriesId ?? id,
+        occurrence: previous?.occurrence ?? 0,
+        anchorDay:
+          sameDate && previous
+            ? previous.anchorDay
+            : new Date(dueDateTime).getDate(),
+      };
+    }
     onSave({
       ...initialTask,
-      id: initialTask?.id ?? `task-${Date.now()}`,
+      id,
       title: normalizedTitle,
       description: description.trim() || undefined,
       priority,
@@ -199,6 +244,7 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
       syncStatus: initialTask?.syncStatus ?? 'pending',
       list: taskList,
       reminder,
+      recurrence,
     });
   };
 
@@ -575,6 +621,24 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
           </View>
 
           <View style={styles.fieldGroup}>
+            <Text style={styles.label}>Repeat</Text>
+            <Dropdown
+              accessibilityLabel="Repeat task"
+              data={repeatOptions}
+              labelField="label"
+              valueField="value"
+              value={repeat}
+              onChange={(item: RepeatOption) => setRepeat(item.value)}
+              maxHeight={220}
+              dropdownPosition="top"
+              style={styles.selector}
+              selectedTextStyle={styles.selectorText}
+              containerStyle={styles.dropdownMenu}
+              itemTextStyle={styles.dropdownItemText}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
             <Text style={styles.label}>Reminder (optional)</Text>
             <Dropdown
               accessibilityLabel="Reminder"
@@ -582,7 +646,12 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
               labelField="label"
               valueField="value"
               value={reminder}
-              onChange={(item: DropdownOption) => setReminder(item.value)}
+              onChange={(item: DropdownOption) => {
+                setReminder(item.value);
+                if (item.value !== 'None') {
+                  askForTaskReminderPermission();
+                }
+              }}
               maxHeight={220}
               dropdownPosition="top"
               activeColor={`${theme.colors.primary}18`}

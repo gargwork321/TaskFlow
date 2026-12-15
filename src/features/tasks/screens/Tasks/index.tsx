@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Dimensions,
   FlatList,
   Keyboard,
@@ -27,28 +26,24 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useModalTitleFocus } from '../../../../shared/accessibility/useModalTitleFocus';
 import { useAppTheme } from '../../../../shared/theme/useAppTheme';
 import { createTasksStyles } from './styles';
-import dummyTasks from '../../data/dummyTasks.json';
-import type { Task, TaskPriority, TaskSyncStatus } from '../../domain/Task';
+import { useTaskData } from '../../data/TaskDataProvider';
+import type { Task, TaskPriority } from '../../domain/Task';
 import CreateTask from '../CreateTask';
-import TaskDetails from '../TaskDetails';
+import TaskDetailsModal from '../TaskDetails/TaskDetailsModal';
+import { confirmDeleteTask, reportDatabaseError } from '../taskActions';
 import { APP_COLORS } from '../../../../shared/constants/appConstants';
 import {
   TASK_FILTERS,
   TASK_PRIORITIES,
   TASK_PRIORITY_COLORS,
-  TASK_SYNC_STATUSES,
 } from '../../constants/taskConstants';
 import {
   createTask as createTaskInDatabase,
-  deleteTask as deleteTaskFromDatabase,
-  getTaskList,
-  initializeTasksDatabase,
   retryFailedTaskSync,
   saveTask,
   updateTaskFields,
 } from '../../data/tasksRepository';
 import type { TaskListSnapshot } from '../../data/tasksRepository';
-import { useTaskSync } from '../../sync/useTaskSync';
 import type { ConnectionStatus } from '../../sync/useTaskSync';
 
 type TaskFilter = (typeof TASK_FILTERS)[number];
@@ -118,23 +113,6 @@ const getSyncMessage = (
   }
   return online && summary.failed === 0 ? 'Sync up to date' : null;
 };
-
-const isTaskPriority = (value: string): value is TaskPriority =>
-  TASK_PRIORITIES.some(priority => priority === value);
-const isSyncStatus = (value: string): value is TaskSyncStatus =>
-  TASK_SYNC_STATUSES.some(status => status === value);
-
-const sampleTasks: Task[] = dummyTasks.map(task => {
-  if (!isTaskPriority(task.priority) || !isSyncStatus(task.syncStatus)) {
-    throw new Error(`Invalid task data for ${task.id}`);
-  }
-
-  return {
-    ...task,
-    priority: task.priority,
-    syncStatus: task.syncStatus,
-  };
-});
 
 const formatDueDate = (date: string) => {
   const dueDate = new Date(date);
@@ -277,37 +255,35 @@ const Tasks = () => {
   const [showSortMenu, setShowSortMenu] = useState(false);
   const { titleRef: sortTitleRef, focusTitle: focusSortTitle } =
     useModalTitleFocus();
-  const [taskList, setTaskList] = useState<TaskListSnapshot | null>(null);
-  const [loadError, setLoadError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [showCreateTask, setShowCreateTask] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [detailsTaskId, setDetailsTaskId] = useState<string | null>(null);
-  const [returnToDetailsAfterEdit, setReturnToDetailsAfterEdit] =
-    useState(false);
   const [openMenuTaskId, setOpenMenuTaskId] = useState<string | null>(null);
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const { height: windowHeight } = Dimensions.get('window');
+  const {
+    taskList,
+    loadError,
+    connectionStatus,
+    syncingTaskId,
+    syncUnavailable,
+    requestSync,
+    reloadTasks: reloadTaskList,
+  } = useTaskData();
   const tasks = taskList?.tasks ?? emptyTaskList;
   const detailsTask = tasks.find(task => task.id === detailsTaskId) ?? null;
   const menuTask = tasks.find(task => task.id === openMenuTaskId) ?? null;
 
-  const updateTaskList = useCallback((snapshot: TaskListSnapshot) => {
-    setTaskList(snapshot);
-    setLoadError(false);
-    setDetailsTaskId(current =>
-      current && snapshot.tasks.some(task => task.id === current)
-        ? current
-        : null,
-    );
-    setOpenMenuTaskId(current =>
-      current && snapshot.tasks.some(task => task.id === current)
-        ? current
-        : null,
-    );
-  }, []);
-  const { connectionStatus, syncingTaskId, syncUnavailable, requestSync } =
-    useTaskSync(taskList !== null, updateTaskList);
+  useEffect(() => {
+    if (taskList && !detailsTask) {
+      setDetailsTaskId(null);
+    }
+    if (taskList && !menuTask) {
+      setOpenMenuTaskId(null);
+    }
+  }, [taskList, detailsTask, menuTask]);
+
   const syncing = syncingTaskId !== null;
   const syncMessage = taskList
     ? getSyncMessage(
@@ -323,24 +299,6 @@ const Tasks = () => {
     : connectionLabel;
   const failedCount = taskList?.sync.failed ?? 0;
   const loadingTasks = taskList === null && (!loadError || refreshing);
-
-  useEffect(() => {
-    let isMounted = true;
-    initializeTasksDatabase(sampleTasks)
-      .then(snapshot => {
-        if (isMounted) {
-          updateTaskList(snapshot);
-        }
-      })
-      .catch(() => {
-        if (isMounted) {
-          setLoadError(true);
-        }
-      });
-    return () => {
-      isMounted = false;
-    };
-  }, [updateTaskList]);
 
   const visibleTasks = useMemo(() => {
     const normalizedSearch = searchText.trim().toLowerCase();
@@ -362,20 +320,6 @@ const Tasks = () => {
 
     return filteredTasks.sort(taskSortComparators[sortOption.value]);
   }, [filter, searchText, selectedPriorities, sortOption, tasks]);
-
-  const reportDatabaseError = (action: string, error: unknown) => {
-    const message =
-      error instanceof Error ? error.message : 'Unknown database error.';
-    Alert.alert(`Could not ${action}`, message);
-  };
-
-  const reloadTaskList = async () => {
-    try {
-      updateTaskList(await getTaskList());
-    } catch {
-      setLoadError(true);
-    }
-  };
 
   const retrySync = async () => {
     try {
@@ -403,10 +347,8 @@ const Tasks = () => {
   const refreshTasks = async () => {
     setRefreshing(true);
     try {
-      updateTaskList(await initializeTasksDatabase(sampleTasks));
+      await reloadTaskList();
       requestSync();
-    } catch {
-      setLoadError(true);
     } finally {
       setRefreshing(false);
     }
@@ -434,10 +376,6 @@ const Tasks = () => {
       await saveTask(task);
       await reloadTaskList();
       setEditingTask(null);
-      if (returnToDetailsAfterEdit) {
-        setDetailsTaskId(task.id);
-        setReturnToDetailsAfterEdit(false);
-      }
     } catch (error) {
       reportDatabaseError('save task', error);
     }
@@ -446,61 +384,6 @@ const Tasks = () => {
   const closeTaskForm = () => {
     setShowCreateTask(false);
     setEditingTask(null);
-    setReturnToDetailsAfterEdit(false);
-  };
-
-  const confirmDeleteTask = (task: Task, closeDetails = false) => {
-    setOpenMenuTaskId(null);
-    Alert.alert(
-      'Delete task',
-      `Are you sure you want to delete "${task.title}"?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            deleteTaskFromDatabase(task.id)
-              .then(reloadTaskList)
-              .then(() => {
-                if (closeDetails) {
-                  setDetailsTaskId(null);
-                }
-              })
-              .catch(error => reportDatabaseError('delete task', error));
-          },
-        },
-      ],
-    );
-  };
-
-  const duplicateTask = async (task: Task) => {
-    const now = new Date().toISOString();
-    const duplicate: Task = {
-      ...task,
-      id: `task-${Date.now()}`,
-      title: `${task.title} (copy)`,
-      isCompleted: false,
-      createdAt: now,
-      updatedAt: now,
-      syncStatus: 'pending',
-    };
-    try {
-      await createTaskInDatabase(duplicate);
-      await reloadTaskList();
-      setDetailsTaskId(null);
-    } catch (error) {
-      reportDatabaseError('duplicate task', error);
-    }
-  };
-
-  const updateTaskDetails = async (taskId: string, updates: Partial<Task>) => {
-    try {
-      await updateTaskFields(taskId, updates);
-      await reloadTaskList();
-    } catch (error) {
-      reportDatabaseError('update task', error);
-    }
   };
 
   const togglePriorityFilter = (priority: TaskPriority | null) => {
@@ -851,7 +734,6 @@ const Tasks = () => {
                 accessibilityRole="button"
                 onPress={() => {
                   closeTaskMenu();
-                  setReturnToDetailsAfterEdit(false);
                   setEditingTask(menuTask);
                 }}
                 style={styles.taskMenuItem}
@@ -862,7 +744,10 @@ const Tasks = () => {
               <View style={styles.taskMenuDivider} />
               <Pressable
                 accessibilityRole="button"
-                onPress={() => confirmDeleteTask(menuTask)}
+                onPress={() => {
+                  closeTaskMenu();
+                  confirmDeleteTask(menuTask, reloadTaskList);
+                }}
                 style={styles.taskMenuItem}
               >
                 <Trash2 color={APP_COLORS.danger} size={17} />
@@ -884,40 +769,25 @@ const Tasks = () => {
         animationType="slide"
         onRequestClose={closeTaskForm}
         presentationStyle="fullScreen"
-        visible={showCreateTask || editingTask !== null || detailsTask !== null}
+        visible={showCreateTask || editingTask !== null}
       >
-        {detailsTask ? (
-          <TaskDetails
-            key={`details-${detailsTask.id}`}
-            task={detailsTask}
-            isSyncing={syncingTaskId === detailsTask.id}
-            onBack={() => setDetailsTaskId(null)}
-            onEdit={() => {
-              setReturnToDetailsAfterEdit(true);
-              setEditingTask(detailsTask);
-              setDetailsTaskId(null);
-            }}
-            onDelete={() => confirmDeleteTask(detailsTask, true)}
-            onDuplicate={() => duplicateTask(detailsTask)}
-            onToggleComplete={() =>
-              updateTaskDetails(detailsTask.id, {
-                isCompleted: !detailsTask.isCompleted,
-              })
-            }
-            onMoveTo={list => updateTaskDetails(detailsTask.id, { list })}
-            onSetReminder={reminder =>
-              updateTaskDetails(detailsTask.id, { reminder })
-            }
-          />
-        ) : (
-          <CreateTask
-            key={editingTask?.id ?? 'new-task'}
-            initialTask={editingTask ?? undefined}
-            onCancel={closeTaskForm}
-            onSave={editingTask ? updateTask : addTask}
-          />
-        )}
+        <CreateTask
+          key={editingTask?.id ?? 'new-task'}
+          initialTask={editingTask ?? undefined}
+          onCancel={closeTaskForm}
+          onSave={editingTask ? updateTask : addTask}
+        />
       </Modal>
+      {detailsTask && (
+        <TaskDetailsModal
+          key={detailsTask.id}
+          task={detailsTask}
+          backLabel="Back to tasks"
+          isSyncing={syncingTaskId === detailsTask.id}
+          onClose={() => setDetailsTaskId(null)}
+          onTaskChanged={reloadTaskList}
+        />
+      )}
     </SafeAreaView>
   );
 };

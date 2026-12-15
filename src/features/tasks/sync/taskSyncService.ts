@@ -1,3 +1,4 @@
+import { isTaskRecurrence } from '../domain/taskRecurrence';
 import type { PendingTaskSyncOperation } from '../data/taskSyncQueue';
 import type {
   TaskSyncPage,
@@ -61,6 +62,7 @@ const readSyncSnapshot = (
     updatedAt,
     list,
     reminder,
+    recurrence,
   } = value;
   if (id !== taskId) {
     return;
@@ -78,7 +80,8 @@ const readSyncSnapshot = (
     !isOptionalText(description) ||
     !isOptionalText(dueDate) ||
     !isOptionalText(list) ||
-    !isOptionalText(reminder)
+    !isOptionalText(reminder) ||
+    (recurrence !== undefined && !isTaskRecurrence(recurrence))
   ) {
     return;
   }
@@ -93,6 +96,7 @@ const readSyncSnapshot = (
     updatedAt,
     list,
     reminder,
+    recurrence,
   };
 };
 

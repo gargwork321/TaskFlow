@@ -3,7 +3,14 @@
  */
 
 import React from 'react';
-import { Alert, FlatList, StyleSheet, Text, TextInput } from 'react-native';
+import {
+  Alert,
+  FlatList,
+  Modal,
+  StyleSheet,
+  Text,
+  TextInput,
+} from 'react-native';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import App from '../App';
 import {
@@ -11,6 +18,7 @@ import {
   deleteTask,
   getTaskList,
   initializeTasksDatabase,
+  updateTaskFields,
 } from '../src/features/tasks/data/tasksRepository';
 import type { Task } from '../src/features/tasks/domain/Task';
 import { useTaskSync } from '../src/features/tasks/sync/useTaskSync';
@@ -20,6 +28,12 @@ jest.mock('../src/features/tasks/data/tasksRepository', () => ({
   getTaskList: jest.fn(),
   createTask: jest.fn(),
   deleteTask: jest.fn(),
+  updateTaskFields: jest.fn(),
+}));
+
+jest.mock('../src/features/tasks/reminders/taskReminders', () => ({
+  syncTaskReminders: jest.fn(),
+  askForTaskReminderPermission: jest.fn(),
 }));
 
 jest.mock('../src/features/tasks/sync/useTaskSync', () => ({
@@ -79,7 +93,7 @@ const shows = (message: string) =>
 const press = async (label: string, role = 'button') => {
   const button = renderer.root.findAll(
     node =>
-      node.props.accessibilityRole === role &&
+      (node.props.accessibilityRole === role || node.props.role === role) &&
       typeof node.props.onPress === 'function' &&
       (node.props.accessibilityLabel === label ||
         node.findAllByType(Text).some(text => text.props.children === label)),
@@ -296,6 +310,297 @@ test('retains the chosen sort order when applying and clearing filters', async (
     activeTask.id,
     lowPriorityTask.id,
   ]);
+});
+
+test('Calendar opens task details and both back controls return to the selected agenda', async () => {
+  const today = new Date();
+  const firstDue = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1,
+    8,
+  );
+  const secondDue = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1,
+    11,
+  );
+  tasks = [
+    { ...completedTask, dueDate: secondDue.toISOString() },
+    { ...activeTask, dueDate: firstDue.toISOString() },
+    lowPriorityTask,
+  ];
+
+  await press('Calendar');
+  if (firstDue.getMonth() !== today.getMonth()) {
+    await press('Previous month');
+  }
+  const selectedDateLabel = firstDue.toLocaleDateString(undefined, {
+    dateStyle: 'full',
+  });
+  await press(selectedDateLabel);
+  const calendar = renderer.root
+    .findAllByType(FlatList)
+    .find(list => list.props.accessibilityLabel === 'Calendar agenda');
+  expect(
+    calendar?.props.data.map(({ task }: { task: Task }) => task.id),
+  ).toEqual([activeTask.id, completedTask.id]);
+
+  await press(`Open task ${activeTask.title}`);
+  expect(shows('Task Details')).toBe(true);
+  const calendarTabIsSelected = () =>
+    renderer.root.findAll(
+      node =>
+        node.props['aria-selected'] === true &&
+        typeof node.props.onPress === 'function' &&
+        node
+          .findAllByType(Text)
+          .some(text => text.props.children === 'Calendar'),
+    ).length > 0;
+  expect(calendarTabIsSelected()).toBe(true);
+
+  await press('Back to calendar');
+  expect(shows('Task Details')).toBe(false);
+  expect(calendarTabIsSelected()).toBe(true);
+  expect(shows(selectedDateLabel)).toBe(true);
+
+  await press(`Open task ${completedTask.title}`);
+  const detailsModal = renderer.root
+    .findAllByType(Modal)
+    .find(
+      modal =>
+        modal.props.visible && modal.props.presentationStyle === 'fullScreen',
+    );
+  expect(detailsModal).toBeDefined();
+  await act(async () => {
+    detailsModal?.props.onRequestClose();
+  });
+  expect(shows('Task Details')).toBe(false);
+  expect(calendarTabIsSelected()).toBe(true);
+  expect(shows(selectedDateLabel)).toBe(true);
+});
+
+test('Calendar changes months, returns to today, and refreshes due tasks', async () => {
+  const today = new Date();
+  const tomorrow = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() + 1,
+    9,
+  );
+  const nextMonth = new Date(today.getFullYear(), today.getMonth() + 1, 1);
+  tasks = [];
+  await press('Calendar');
+  expect(shows('No tasks due on this date.')).toBe(true);
+
+  await press('Next month');
+  expect(
+    shows(
+      nextMonth.toLocaleDateString(undefined, {
+        month: 'long',
+        year: 'numeric',
+      }),
+    ),
+  ).toBe(true);
+  await press('Go to today');
+  expect(
+    shows(today.toLocaleDateString(undefined, { dateStyle: 'full' })),
+  ).toBe(true);
+
+  tasks = [{ ...activeTask, dueDate: tomorrow.toISOString() }];
+  const calendar = renderer.root
+    .findAllByType(FlatList)
+    .find(list => list.props.accessibilityLabel === 'Calendar agenda');
+  await act(async () => {
+    await calendar?.props.refreshControl.props.onRefresh();
+  });
+  const tomorrowLabel = tomorrow.toLocaleDateString(undefined, {
+    dateStyle: 'full',
+  });
+  if (tomorrow.getMonth() !== today.getMonth()) {
+    await press('Next month');
+  }
+  await press(tomorrowLabel);
+  expect(
+    calendar?.props.data.map(({ task }: { task: Task }) => task.id),
+  ).toEqual([activeTask.id]);
+});
+
+test('Calendar creates a task for the selected date and filters the agenda and markers', async () => {
+  const today = new Date();
+  const selected = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1,
+    12,
+  );
+  const label = selected.toLocaleDateString(undefined, { dateStyle: 'full' });
+  const existing = { ...completedTask, dueDate: selected.toISOString() };
+  tasks = [existing];
+  jest.mocked(createTask).mockImplementation(async task => {
+    tasks = [task, ...tasks];
+  });
+
+  await press('Calendar');
+  if (selected.getMonth() !== today.getMonth()) {
+    await press('Previous month');
+  }
+  await press(label);
+  const markerCount = () =>
+    renderer.root.findAll(
+      node =>
+        node.props.accessibilityLabel === label &&
+        typeof node.props.onPress === 'function',
+    )[0]?.props.accessibilityValue?.text;
+  expect(markerCount()).toBe('1 task due');
+  await press('Show active tasks');
+  expect(markerCount()).toBe('0 tasks due');
+  expect(shows('No active tasks due on this date.')).toBe(true);
+
+  await press(`Add task for ${label}`);
+  await typeText('Task title', 'Check the calendar');
+  await press('Save');
+
+  expect(createTask).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: 'Check the calendar',
+      dueDate: selected.toISOString(),
+    }),
+  );
+  expect(shows(label)).toBe(true);
+  const agendaTitles = () =>
+    renderer.root
+      .findAllByType(FlatList)
+      .find(list => list.props.accessibilityLabel === 'Calendar agenda')
+      ?.props.data.map(({ task }: { task: Task }) => task.title);
+  expect(agendaTitles()).toEqual(['Check the calendar']);
+  expect(markerCount()).toBe('1 task due');
+
+  await press('Show completed tasks');
+  expect(agendaTitles()).toEqual([existing.title]);
+  await press('Show all tasks');
+  expect(markerCount()).toBe('2 tasks due');
+});
+
+test('Calendar Week shows the whole week and updates when sync supplies a snapshot', async () => {
+  const today = new Date();
+  const start = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - today.getDay(),
+    9,
+  );
+  const end = new Date(
+    start.getFullYear(),
+    start.getMonth(),
+    start.getDate() + 6,
+    11,
+  );
+  const nextWeek = new Date(
+    start.getFullYear(),
+    start.getMonth(),
+    start.getDate() + 7,
+    9,
+  );
+  tasks = [
+    { ...activeTask, dueDate: start.toISOString() },
+    { ...completedTask, dueDate: end.toISOString() },
+  ];
+
+  await press('Calendar');
+  await press('Week');
+  const agendaIds = () =>
+    renderer.root
+      .findAllByType(FlatList)
+      .find(list => list.props.accessibilityLabel === 'Calendar agenda')
+      ?.props.data.map(({ task }: { task: Task }) => task.id);
+  expect(agendaIds()).toEqual([activeTask.id, completedTask.id]);
+
+  const syncListener = jest.mocked(useTaskSync).mock.lastCall?.[1];
+  expect(syncListener).toBeDefined();
+  tasks = [tasks[0], { ...lowPriorityTask, dueDate: nextWeek.toISOString() }];
+  await act(async () => {
+    syncListener?.(snapshot());
+  });
+  expect(agendaIds()).toEqual([activeTask.id]);
+
+  await press('Next week');
+  expect(agendaIds()).toEqual([lowPriorityTask.id]);
+  await press('Previous week');
+  expect(agendaIds()).toEqual([activeTask.id]);
+});
+
+test('Calendar shows overdue and unscheduled tasks and schedules an undated task', async () => {
+  const today = new Date();
+  const past = new Date(today.getFullYear(), today.getMonth() - 1, 1, 9);
+  const tomorrow = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() + 1,
+    12,
+  );
+  tasks = [
+    { ...activeTask, dueDate: past.toISOString() },
+    { ...completedTask, dueDate: past.toISOString() },
+    lowPriorityTask,
+  ];
+  jest.mocked(updateTaskFields).mockImplementation(async (id, updates) => {
+    tasks = tasks.map(task =>
+      task.id === id ? { ...task, ...updates } : task,
+    );
+  });
+
+  await press('Calendar');
+  await press('Overdue');
+  const agenda = () =>
+    renderer.root
+      .findAllByType(FlatList)
+      .find(list => list.props.accessibilityLabel === 'Calendar agenda')
+      ?.props.data.map(({ task }: { task: Task }) => task.id);
+  expect(agenda()).toEqual([activeTask.id]);
+
+  await press('Unscheduled');
+  expect(agenda()).toEqual([lowPriorityTask.id]);
+  await press(`Open task ${lowPriorityTask.title}`);
+  await press('Schedule');
+  await press('Tomorrow');
+  expect(updateTaskFields).toHaveBeenCalledWith(
+    lowPriorityTask.id,
+    expect.objectContaining({ dueDate: tomorrow.toISOString() }),
+  );
+  await press('Back to calendar');
+  expect(agenda()).toEqual([]);
+  expect(shows('No unscheduled tasks.')).toBe(true);
+});
+
+test('Calendar previews later repeat dates without completing the current occurrence', async () => {
+  const today = new Date();
+  const tomorrow = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() + 1,
+    12,
+  );
+  tasks = [
+    {
+      ...activeTask,
+      dueDate: today.toISOString(),
+      recurrence: {
+        frequency: 'Daily',
+        anchorDay: today.getDate(),
+        occurrence: 0,
+        seriesId: activeTask.id,
+      },
+    },
+  ];
+  await press('Calendar');
+  if (tomorrow.getMonth() !== today.getMonth()) {
+    await press('Next month');
+  }
+  await press(tomorrow.toLocaleDateString(undefined, { dateStyle: 'full' }));
+  expect(shows('Upcoming repeat')).toBe(true);
+  expect(updateTaskFields).not.toHaveBeenCalled();
 });
 
 test('rejects a whitespace-only title and saves a valid task', async () => {

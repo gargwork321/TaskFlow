@@ -1,3 +1,5 @@
+import type { TaskRecurrence } from './taskRecurrence';
+
 export type TaskPriority = 'low' | 'medium' | 'high';
 
 export type TaskSyncStatus = 'synced' | 'pending' | 'failed';
@@ -14,6 +16,7 @@ export interface Task {
   syncStatus: TaskSyncStatus;
   list?: string;
   reminder?: string;
+  recurrence?: TaskRecurrence;
   deletedAt?: string;
 }
 
