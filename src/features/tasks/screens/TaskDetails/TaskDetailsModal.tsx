@@ -5,6 +5,7 @@ import {
   saveTask,
   updateTaskFields,
 } from '../../data/tasksRepository';
+import { useAppPreferences } from '../../data/AppPreferencesProvider';
 import type { Task } from '../../domain/Task';
 import { askForTaskReminderPermission } from '../../reminders/taskReminders';
 import CreateTask from '../CreateTask';
@@ -26,6 +27,9 @@ export const TaskDetailsContent = ({
   onClose,
   onTaskChanged,
 }: TaskDetailsProps) => {
+  const {
+    preferences: { remindersEnabled },
+  } = useAppPreferences();
   const [editing, setEditing] = useState<'task' | 'date' | null>(null);
 
   const updateDetails = async (updates: Partial<Task>) => {
@@ -115,11 +119,11 @@ export const TaskDetailsContent = ({
       onDuplicate={duplicate}
       onToggleComplete={() => updateDetails({ isCompleted: !task.isCompleted })}
       onMoveTo={list => updateDetails({ list })}
-      onSetReminder={reminder => {
-        if (reminder !== 'None') {
-          askForTaskReminderPermission();
+      onSetReminder={async reminder => {
+        if (remindersEnabled && reminder !== 'None') {
+          await askForTaskReminderPermission();
         }
-        updateDetails({ reminder });
+        await updateDetails({ reminder });
       }}
     />
   );

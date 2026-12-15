@@ -10,9 +10,11 @@ import {
 import { AppState } from 'react-native';
 import { syncTaskReminders } from '../reminders/taskReminders';
 import { useTaskSync } from '../sync/useTaskSync';
+import { useAppPreferences } from './AppPreferencesProvider';
 import { sampleTasks } from './sampleTasks';
 import {
   initializeTasksDatabase,
+  retryFailedTaskSync,
   type TaskListSnapshot,
 } from './tasksRepository';
 
@@ -20,6 +22,7 @@ type TaskData = ReturnType<typeof useTaskSync> & {
   taskList: TaskListSnapshot | null;
   loadError: boolean;
   reloadTasks: () => Promise<void>;
+  retryFailedSync: () => Promise<void>;
 };
 
 const TaskDataContext = createContext<TaskData | null>(null);
@@ -33,6 +36,10 @@ export const useTaskData = () => {
 };
 
 export const TaskDataProvider = ({ children }: PropsWithChildren) => {
+  const {
+    preferences: { remindersEnabled },
+    ready,
+  } = useAppPreferences();
   const [taskList, setTaskList] = useState<TaskListSnapshot | null>(null);
   const [loadError, setLoadError] = useState(false);
   const loadVersion = useRef(0);
@@ -56,6 +63,13 @@ export const TaskDataProvider = ({ children }: PropsWithChildren) => {
   }, [applySnapshot]);
 
   const sync = useTaskSync(taskList !== null, applySnapshot);
+
+  const retryFailedSync = async () => {
+    await retryFailedTaskSync();
+    await reloadTasks();
+    await sync.requestSync();
+  };
+
   useEffect(() => {
     reloadTasks();
     return () => {
@@ -64,10 +78,11 @@ export const TaskDataProvider = ({ children }: PropsWithChildren) => {
   }, [reloadTasks]);
 
   useEffect(() => {
-    if (!taskList) {
+    if (!ready || (remindersEnabled && !taskList)) {
       return;
     }
-    const updateReminders = () => syncTaskReminders(taskList.tasks);
+    const updateReminders = () =>
+      syncTaskReminders(taskList?.tasks ?? [], remindersEnabled);
     updateReminders();
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') {
@@ -75,11 +90,11 @@ export const TaskDataProvider = ({ children }: PropsWithChildren) => {
       }
     });
     return () => subscription.remove();
-  }, [taskList]);
+  }, [ready, remindersEnabled, taskList]);
 
   return (
     <TaskDataContext.Provider
-      value={{ ...sync, taskList, loadError, reloadTasks }}
+      value={{ ...sync, taskList, loadError, reloadTasks, retryFailedSync }}
     >
       {children}
     </TaskDataContext.Provider>

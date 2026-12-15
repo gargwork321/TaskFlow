@@ -32,7 +32,7 @@ export const useTaskSync = (
     useState<ConnectionStatus>('unknown');
   const [syncingTaskId, setSyncingTaskId] = useState<string | null>(null);
   const [syncUnavailable, setSyncUnavailable] = useState(false);
-  const syncOnDemand = useRef<(() => void) | undefined>(undefined);
+  const syncOnDemand = useRef<(() => Promise<void>) | undefined>(undefined);
 
   useEffect(() => {
     const canSync = __DEV__ && databaseReady;

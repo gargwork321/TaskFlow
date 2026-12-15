@@ -36,7 +36,28 @@ export const TASK_REMINDERS = [
 
 export const TASK_FILTERS = ['All', 'Active', 'Completed'] as const;
 
+export const TASK_SORT_OPTIONS = [
+  { value: 'createdAt', label: 'Newest first' },
+  { value: 'dueDate', label: 'Earliest due date' },
+  { value: 'priority', label: 'Highest priority' },
+] as const;
+export type TaskSort = (typeof TASK_SORT_OPTIONS)[number]['value'];
+
+export const CALENDAR_VIEWS = ['Month', 'Week'] as const;
+export const WEEK_START_DAYS = ['Sunday', 'Monday'] as const;
+export type WeekStartDay = (typeof WEEK_START_DAYS)[number];
+
 export const TASK_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const mondayFirst = [...TASK_WEEKDAYS.slice(1), TASK_WEEKDAYS[0]];
+
+export const getCalendarWeek = (start: WeekStartDay) => {
+  const offset = start === 'Monday' ? 1 : 0;
+  return {
+    weekdays: offset ? mondayFirst : TASK_WEEKDAYS,
+    weekdayIndex: (date: Date) => (date.getDay() - offset + 7) % 7,
+  };
+};
 
 export const TASK_CLOCK_HOURS = Array.from(
   { length: 12 },

@@ -1,3 +1,9 @@
+import {
+  defaultPreferences,
+  readAppPreferences,
+  type AppPreferences,
+} from '../domain/AppPreferences';
+import { sampleTasks } from './sampleTasks';
 import { isTaskRecurrence, recurrenceDate } from '../domain/taskRecurrence';
 import { open } from '@op-engineering/op-sqlite';
 import type { DB, Scalar, Transaction } from '@op-engineering/op-sqlite';
@@ -365,6 +371,31 @@ const requireDatabase = async (): Promise<DB> => {
     throw new Error('The task database has not been initialized.');
   }
   return databasePromise;
+};
+
+const preferencesKey = 'app_preferences';
+
+export const getAppPreferences = async (): Promise<AppPreferences> => {
+  const database = await getDatabase(sampleTasks);
+  const { rows } = await database.execute(
+    'SELECT value FROM app_metadata WHERE key = ?',
+    [preferencesKey],
+  );
+  const value = rows[0]?.value;
+  return typeof value === 'string'
+    ? readAppPreferences(value)
+    : defaultPreferences;
+};
+
+export const saveAppPreferences = async (preferences: AppPreferences) => {
+  const database = await requireDatabase();
+  await database.transaction(async transaction => {
+    await transaction.execute(
+      `INSERT INTO app_metadata (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [preferencesKey, JSON.stringify(preferences)],
+    );
+  });
 };
 
 export const getTaskList = async (): Promise<TaskListSnapshot> =>

@@ -13,6 +13,16 @@ const reminderMinutes = new Map<string, number>([
   ['1 hour before', 60],
 ]);
 
+export const getTaskReminderPermission = async () => {
+  const { authorizationStatus } = await notifee.getNotificationSettings();
+  if (authorizationStatus >= AuthorizationStatus.AUTHORIZED) {
+    return 'Allowed';
+  }
+  return authorizationStatus === AuthorizationStatus.NOT_DETERMINED
+    ? 'Not requested'
+    : 'Off';
+};
+
 export const askForTaskReminderPermission = async () => {
   try {
     const { authorizationStatus } = await notifee.requestPermission();
@@ -33,21 +43,23 @@ export const askForTaskReminderPermission = async () => {
 
 let reminderUpdate = Promise.resolve();
 
-export const syncTaskReminders = (tasks: Task[]) => {
+export const syncTaskReminders = (tasks: Task[], enabled = true) => {
   reminderUpdate = reminderUpdate
-    .then(() => reconcileTaskReminders(tasks))
+    .then(() => reconcileTaskReminders(tasks, enabled))
     .catch(error => console.warn('Could not update task reminders.', error));
   return reminderUpdate;
 };
 
-const reconcileTaskReminders = async (tasks: Task[]) => {
-  const { authorizationStatus } = await notifee.getNotificationSettings();
-  if (authorizationStatus < AuthorizationStatus.AUTHORIZED) {
-    return;
+const reconcileTaskReminders = async (tasks: Task[], enabled: boolean) => {
+  if (enabled) {
+    const { authorizationStatus } = await notifee.getNotificationSettings();
+    if (authorizationStatus < AuthorizationStatus.AUTHORIZED) {
+      return;
+    }
   }
 
   const now = Date.now();
-  const reminders = tasks.flatMap(task => {
+  const reminders = (enabled ? tasks : []).flatMap(task => {
     const minutes = reminderMinutes.get(task.reminder ?? '');
     if (task.isCompleted || minutes === undefined || !task.dueDate) {
       return [];
