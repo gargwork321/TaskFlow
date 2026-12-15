@@ -51,13 +51,13 @@ The task list shows newest tasks first by default. Due-date sorting shows the ea
 - [x] Perform core task operations without a network connection
 - [x] Display online/offline status
 - [x] Store pending synchronization work
-- [x] Upload pending changes to the development mock when it becomes reachable
+- [x] Upload pending changes when the sync API becomes reachable
 - [x] Retry transient failures safely
 - [x] Display loading, empty, error, and sync-status states
 - [x] Request synchronization with pull-to-refresh
-- [ ] Preserve offline deletions until the server acknowledges them
-- [ ] Recover interrupted sync operations after app restart
-- [ ] Handle local/remote conflicts using a documented policy
+- [x] Preserve offline deletions until the server acknowledges them
+- [x] Recover interrupted sync operations after app restart
+- [x] Handle conflicts when uploading changes to the sync API
 
 The Tasks screen shows the device's internet status alongside any changes waiting to sync. Tasks remain available offline, and the status stays unknown until the device reports enough information to determine reachability.
 
@@ -65,9 +65,9 @@ The Tasks screen shows the device's internet status alongside any changes waitin
 
 - [x] Automated tests for task logic and validation
 - [x] Tests for persistence and synchronization behavior
-- [ ] Accessible labels and usable touch targets
-- [ ] Architecture and sync-flow documentation
-- [ ] Screenshots or demo recording
+- [x] Accessible labels and touch targets for the core task screens
+- [x] Architecture and sync-flow documentation
+- [x] Screenshots and an offline sync demo recording
 
 ---
 
@@ -109,35 +109,43 @@ This is the proposed stack. Keep this table aligned with the dependencies actual
 
 ## Architecture
 
-TaskFlow uses a layered approach to keep UI code separate from task rules and storage concerns. Task screens use the feature repository at `src/features/tasks/data/tasksRepository.ts`; they do not issue SQL directly.
+Task screens use the task repository for SQLite reads and writes. The sync service uploads eligible operations from the persistent queue and downloads changes from the TaskFlow sync API.
 
-```text
-Screens and Components
-         |
-         v
-Task Use Cases / Domain Logic
-         |
-         +----------------------+
-         |                      |
-         v                      v
-Local Repository          Remote Repository
-(SQLite)                  (HTTP API)
-         |                      ^
-         v                      |
-Local Task Data           Sync Service
-                                |
-                                v
-                         Pending Sync Queue
+```mermaid
+flowchart LR
+    UI[Task screens] -->|Read and write| Repo[Task repository]
+    Repo -->|One transaction per local change| DB[(Device SQLite tasks and sync queue)]
+    Net[NetInfo and app state] -->|Gate uploads| Sync[Task sync service]
+    Sync -->|Read eligible operations| Repo
+    Sync -->|Upload operations and request changes| API[TaskFlow sync API]
+    API -->|Apply or deduplicate| Remote[(Server SQLite snapshots, versions, and operation IDs)]
+    API -->|Return acknowledgements and versioned changes| Sync
+    Sync -->|Settle queue and apply remote changes| Repo
 ```
 
 ### Local-first write flow
 
 1. The user creates, edits, completes, or deletes a task.
 2. The app commits the task change and its pending sync operation in one SQLite transaction.
-3. The UI reflects the committed local data.
+3. The UI reflects the committed local data immediately. An offline deletion hides the task and leaves its deletion timestamp in SQLite.
+4. In development, a foreground app with confirmed internet access sends eligible operations in write order. A failed or deferred operation blocks later operations for the same task. Other tasks can still sync.
+5. The server saves each accepted operation ID, its effect, and the assigned version atomically. The app removes the acknowledged operation and reconciles the task in one local transaction. It applies the winning snapshot and marks the task `synced` after the final queued operation for that task is acknowledged.
+6. The app requests changes after its last saved cursor. It applies each page and saves the new cursor in one SQLite transaction. Tasks with queued local edits keep their local values until their last upload receives the server's current snapshot.
 
-4. In development, the app sends eligible queued operations in write order. A rejected or deferred operation blocks later changes to the same task.
-5. Each acknowledgement removes its operation from SQLite. A task becomes `synced` when all its operations have been acknowledged.
+### Retries and restart recovery
+
+- A network interruption, background transition, or app exit leaves any unacknowledged operation in SQLite. The next sync run reuses the operation ID. At database open, any old `processing` rows return to `pending` with their retry metadata intact.
+- Network errors, timeouts, and HTTP 408, 429, and 5xx responses retry with delays that start at five seconds and cap at five minutes. The queue persists the attempt count, last error, and next attempt. Offline and background cancellations leave the attempt count alone.
+- Other rejected HTTP requests stay in the queue as `failed`. Task Details shows **Failed** for visible tasks. **Retry failed sync** on the Tasks screen requeues failed operations after the underlying issue is resolved.
+- If an upload succeeds and its acknowledgement is lost, the server returns an acknowledgement and the current winning snapshot when the same ID is retried. It records the operation ID and applies the change together, so a replay cannot apply a second write. The server returns HTTP 409 for a different request that reuses a known operation ID.
+
+### Conflict policy for uploads
+
+The server compares `updatedAt` for a live task and `deletedAt` for a deletion. The newest timestamp wins. A deletion wins against an edit with the same timestamp. Two edits with the same timestamp are ordered by server acceptance, with the later distinct operation winning.
+
+Both SQLite databases retain deletion records. The server acknowledges stale or equal-time edits to a deleted task and returns the saved deletion as the winner. An edit with a strictly newer timestamp can restore it. The device applies the receipt after its last queued operation for that task is settled, so an earlier acknowledgement cannot overwrite a later unsynced edit.
+
+This policy uses device clocks and whole-task snapshots. Clock skew can affect which change wins, and simultaneous edits to separate fields are resolved as one snapshot. Each winning change advances the server version. Pulls return the latest snapshot for each changed task, including deletions.
 
 ### Current local database implementation
 
@@ -145,20 +153,12 @@ Local Task Data           Sync Service
 - The repository creates the task schema transactionally and tracks schema versions with SQLite's `user_version` pragma.
 - The existing sample tasks are inserted only on first database setup. Pull-to-refresh reloads persisted data and requests a sync pass when the app confirms internet access. Scheduled retries keep their existing backoff.
 - Schema version 2 adds `task_sync_operations`. Every create, edit, completion change, and delete records a pending operation in the same transaction. Deletes also retain the task tombstone (`deleted_at`).
-- The queue keeps each operation in write order, including repeated edits and create-then-delete sequences. The mock API uses stable operation IDs to apply each change once, even if the app loses an acknowledgement. Creates and updates carry full task snapshots. Deletes carry the task ID and deletion timestamp.
+- The queue keeps each operation in write order, including repeated edits and create-then-delete sequences. Creates and updates carry full task snapshots. Deletes carry the task ID and deletion timestamp.
 - Version 1 upgrades queue existing live tasks as creates and existing tombstones as deletes. Untouched demo tasks stay outside the queue and retain their sample status labels.
 - Version 3 adds a persisted next-attempt timestamp to the queue. Existing pending operations are eligible immediately after the upgrade.
+- Version 4 adds the change-feed cursor and the last applied version for each remote task. A new server database has a different stream ID, so the app reads its feed from the beginning and keeps existing tasks that have no matching remote change.
 
-### Important synchronization decisions
-
-- **Local write first:** network failure must not undo a successfully saved local action.
-- **Idempotency:** operations should use stable IDs or idempotency keys to avoid duplicate effects during retries.
-- **Bounded retry.** Network errors, timeouts, and HTTP 408, 429, and 5xx responses retry with delays that start at five seconds and double up to five minutes. The queue keeps the attempt count, last error, and next attempt across restarts. Offline and background cancellations leave the attempt count alone.
-- **Permanent failures.** Other rejected HTTP requests stay in the queue with status `failed`. Task Details shows **Failed**, and **Retry failed sync** on the Tasks screen requeues the operations after the underlying issue is resolved.
-- **Sync feedback.** The Tasks screen shows active uploads, pending changes, scheduled retries, and failed changes, including queued deletes. It shows **Sync up to date** once the queue is clear. Task Details shows **Syncing** for the task currently uploading.
-- **Deletion tombstones:** retain deletion intent until the remote deletion is acknowledged.
-- **Conflict resolution:** document and test a deterministic policy. For the MVP, last-write-wins can be used with version/timestamp metadata, while noting the limitations of client clocks.
-- **Connectivity vs. reachability:** a device can be online while the API is unavailable; handle these states separately.
+The Tasks screen shows pending uploads, retries, and failures alongside device connectivity. A device can confirm internet reachability while the sync API is offline.
 
 ## Data model
 
@@ -191,7 +191,7 @@ Local Task Data           Sync Service
 | `retryCount` | Number of failed attempts |
 | `lastError` | Optional diagnostic message |
 | `nextAttemptAt` | Earliest retry, as Unix time in milliseconds |
-| `status` | `pending`, `processing`, or `failed` |
+| `status` | `pending` or `failed`. Older `processing` rows recover to `pending` on open. |
 
 The exact schema may evolve during implementation. Database migrations should be considered whenever the persistent schema changes.
 
@@ -223,31 +223,26 @@ In another terminal, run `npm run android` or `npm run ios`. After installing or
 
 > Replace `<YOUR_GITHUB_REPOSITORY_URL>` with the real repository URL. Use the package manager and scripts defined by the actual project.
 
-### Environment configuration
+### Run the sync API locally
 
-If the app requires a remote API, document the environment variables here. Never commit credentials, private tokens, or production secrets.
-
-Example placeholder:
-
-```text
-EXPO_PUBLIC_API_BASE_URL=https://your-api.example.com
-```
-
-Use an appropriate local development URL for the device or emulator. A URL that works from the developer’s computer may not be reachable from a physical phone or simulator.
-
-### Try task sync locally
-
-Run the persistent mock API alongside Metro:
+Run the persistent API alongside Metro:
 
 ```bash
-npm run mock:sync
+npm run sync:server
 ```
 
-The debug app uses port `3001` on the development machine. For the Android emulator it connects to `10.0.2.2`, and for the iOS Simulator it uses `127.0.0.1`. The mock stores remote task snapshots and operation IDs in an ignored SQLite database at `scripts/.mock-task-sync.sqlite`.
+The debug app uses port `3001` on the development machine. For the Android emulator it connects to `10.0.2.2`, and for the iOS Simulator it uses `127.0.0.1`. The server stores task snapshots, versions, and operation IDs in an ignored SQLite database at `scripts/.mock-task-sync.sqlite`. The default path preserves data from earlier versions of the mock.
 
-Create or edit a task while the mock is stopped or the emulator is offline. Task Details shows **Pending**. Start the mock and restore the emulator's internet connection. The app sends queued changes only after NetInfo confirms internet reachability, even when the emulator can already reach the host's mock API. While online, it also checks every five seconds for pending work or a restarted mock. Task Details shows **Synced** after the mock acknowledges the last pending operation for that task.
+`TASKFLOW_SYNC_DB` selects a different SQLite file. `TASKFLOW_SYNC_PORT` changes the listening port for standalone experiments. Keep the default port when running the mobile app.
 
-To exercise retry backoff, stop the mock while the emulator stays online and create a task. After a failed upload, restart the mock. The task stays **Pending** until the scheduled retry receives an acknowledgement. The development flow uploads local changes. Remote downloads and conflict resolution are separate milestones.
+| Request | Purpose |
+| --- | --- |
+| `POST /task-operations` | Applies an operation once and returns its ID and the current task snapshot and version. Use the same operation ID and body for retries. |
+| `GET /task-changes?after=0&limit=100` | Returns versioned task snapshots, a `streamId`, a `nextCursor`, and `hasMore`. Send the returned cursor as `after` and the stream ID as `stream` on the next request. |
+
+Create or edit a task while the sync server is stopped or the emulator is offline. Task Details shows **Pending**. Start the server and restore the emulator's internet connection. The app checks every five seconds for pending work and remote changes once NetInfo confirms internet reachability. Task Details shows **Synced** after the server acknowledges the last pending operation for that task.
+
+To exercise retry backoff, stop the server while the emulator stays online and create a task. After a failed upload, restart the server. The task stays **Pending** until the scheduled retry receives an acknowledgement. To check deletion recovery, delete a previously synced task while offline, restart the app, and reconnect. The task stays hidden as its queued deletion syncs.
 
 ---
 
@@ -261,7 +256,7 @@ npm run lint
 npx tsc --noEmit
 ```
 
-The suite covers task validation, search, status and priority filters, sorting, delete confirmation, pull-to-refresh, connectivity feedback, and SQLite CRUD and queue transactions. It also verifies reconnect behavior, persistence across database reopen, retry scheduling, and stable operation IDs. The tests use temporary SQLite files and mocked network responses. Metro, a simulator, and the mock sync server are unnecessary for this suite.
+GitHub Actions runs lint, TypeScript, and Jest on pull requests and pushes to `develop` or `main`. Integration tests use temporary device and server SQLite databases with the HTTP handler in process. They exercise retry replay, conflicts, feed pagination, and downloads after the app or server restarts.
 
 ## Project plan
 
@@ -283,43 +278,35 @@ Prioritize a reliable local experience before expanding the remote sync implemen
 
 ## Known limitations
 
-Record current limitations here as the project evolves. Examples to consider:
-
-- Whether the remote API is real, mocked, or temporary
-- Whether the API persists data between sessions
-- Whether authentication is implemented
-- Whether conflict resolution is fully tested
-- Whether background synchronization works when the app is suspended
-- Which devices and OS versions have been tested
-
-Do not claim production-grade synchronization until failure, retry, deletion, and conflict scenarios have been tested against the actual backend.
+- The persistent API is a single-workspace service bound to loopback. Authentication, per-user isolation, production deployment, and background sync remain future work.
+- Older mock databases retain their live snapshots and operation IDs. Historical deletions that the old mock removed permanently have no stored snapshot to download.
+- The Android 13 Pixel 6a walkthrough passed with TalkBack enabled. It covered opening and focusing the sort dialog, choosing a sort order, creating and editing a task, and confirming deletion. An iOS VoiceOver walkthrough is still pending.
 
 ## Roadmap
 
 Potential improvements after the MVP:
 
 - [ ] Authentication and per-user data isolation
-- [ ] A durable backend with versioning and idempotency support
+- [x] A persistent sync API with versioning, safe retries, and remote downloads
 - [ ] More robust multi-device conflict resolution
 - [ ] Background synchronization
 - [ ] Notifications and recurring tasks
 - [ ] Calendar integration
 - [ ] Crash reporting and performance monitoring
-- [ ] CI workflow for linting and tests
+- [x] CI workflow for linting, TypeScript, and tests
 - [ ] Release builds and store deployment
 
 ## Screenshots
 
-Add screenshots or a short demo recording as the UI is implemented.
+Captured on a Pixel 6a emulator with sample tasks.
 
-```text
-docs/
-└── screenshots/
-    ├── task-list.png
-    ├── create-task.png
-    ├── task-details.png
-    └── offline-sync.png
-```
+- [Task list](docs/screenshots/task-list.png)
+- [Create a task](docs/screenshots/create-task.png)
+- [Task details](docs/screenshots/task-details.png)
+- [Offline task waiting to sync](docs/screenshots/offline-sync.png)
+- [Task list after reconnect](docs/screenshots/sync-complete.png)
+
+[Watch the offline sync demo](docs/offline-sync-demo.mp4).
 
 ## Contributing and development conventions
 

@@ -120,7 +120,26 @@ test('reuses the operation ID after an invalid acknowledgement', async () => {
   );
   expect(acknowledgeTaskSyncOperation).toHaveBeenCalledWith(
     operation.operationId,
+    undefined,
+    undefined,
   );
+});
+
+test('keeps an operation queued when the acknowledgement carries another task', async () => {
+  fetchMock.mockResolvedValue(
+    response(200, {
+      operationId: operation.operationId,
+      task: { id: 'unrelated-task', deletedAt: '2026-12-07T12:00:00.000Z' },
+    }),
+  );
+
+  await syncPendingTaskOperations(endpoint, new AbortController().signal);
+
+  expect(acknowledgeTaskSyncOperation).not.toHaveBeenCalled();
+  expect(recordTaskSyncFailure).toHaveBeenCalledWith(operation.operationId, {
+    message: 'The sync acknowledgement was invalid.',
+    retryAt: now + 5_000,
+  });
 });
 
 test('stops automatic retries for a rejected task and continues unrelated tasks', async () => {
@@ -152,7 +171,11 @@ test('stops automatic retries for a rejected task and continues unrelated tasks'
   });
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(acknowledgeTaskSyncOperation).toHaveBeenCalledTimes(1);
-  expect(acknowledgeTaskSyncOperation).toHaveBeenCalledWith('create-b');
+  expect(acknowledgeTaskSyncOperation).toHaveBeenCalledWith(
+    'create-b',
+    undefined,
+    undefined,
+  );
 });
 
 test('leaves the operation untouched if connectivity drops during the request', async () => {

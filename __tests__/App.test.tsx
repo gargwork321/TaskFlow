@@ -3,7 +3,7 @@
  */
 
 import React from 'react';
-import { Alert, FlatList, Text, TextInput } from 'react-native';
+import { Alert, FlatList, StyleSheet, Text, TextInput } from 'react-native';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import App from '../App';
 import {
@@ -229,6 +229,37 @@ test('combines priority, search, and status filters and resets all three', async
   expect(shows('No matching tasks')).toBe(true);
 });
 
+test('exposes task names, checked states, and usable touch targets to accessibility', async () => {
+  const checkedTask = renderer.root.findAll(
+    node =>
+      node.props.accessibilityRole === 'checkbox' &&
+      node.props.accessibilityLabel === completedTask.title &&
+      typeof node.props.onPress === 'function',
+  )[0];
+  expect(checkedTask.props.accessibilityState).toEqual({ checked: true });
+  expect(StyleSheet.flatten(checkedTask.props.style)).toMatchObject({
+    minHeight: 48,
+    width: 48,
+  });
+
+  await press('Add task');
+  const defaultPriority = renderer.root.findAll(
+    node =>
+      node.props.accessibilityRole === 'radio' &&
+      node.props.accessibilityLabel === 'medium priority' &&
+      typeof node.props.onPress === 'function',
+  )[0];
+  expect(defaultPriority.props.accessibilityState).toEqual({ checked: true });
+  await press('Cancel creating task');
+
+  await press(`View details for ${completedTask.title}`);
+  await press('More task options');
+  expect(shows('Task options')).toBe(true);
+  await press('Cancel');
+  expect(shows('Task options')).toBe(false);
+  expect(shows('Task Details')).toBe(true);
+});
+
 test('sorts tasks by creation date, due date, and priority', async () => {
   const { id: medium } = activeTask;
   const { id: high } = completedTask;
@@ -276,6 +307,15 @@ test('rejects a whitespace-only title and saves a valid task', async () => {
   await typeText('Task title', '   ');
   await press('Save');
   expect(shows('Please enter a task title.')).toBe(true);
+  expect(
+    renderer.root
+      .findAllByType(Text)
+      .some(
+        node =>
+          node.props.accessibilityRole === 'alert' &&
+          node.props.children === 'Please enter a task title.',
+      ),
+  ).toBe(true);
   expect(createTask).not.toHaveBeenCalled();
 
   await typeText('Task title', '  Call the hotel ');

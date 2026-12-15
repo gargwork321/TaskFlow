@@ -1,5 +1,4 @@
 import { FlatList, Text, View } from "react-native"
-import Calender from "../Calender"
 
 
 

@@ -54,6 +54,12 @@ export const addTaskSyncRetrySchedule = async (transaction: Transaction) => {
   );
 };
 
+export const recoverInterruptedTaskSync = async (database: DB) => {
+  await database.execute(
+    "UPDATE task_sync_operations SET status = 'pending' WHERE status = 'processing'",
+  );
+};
+
 export const enqueueTaskSyncOperation = async (
   transaction: Transaction,
   change: TaskSyncChange,
@@ -194,29 +200,23 @@ export const requeueFailedTaskSyncOperations = async (database: DB) => {
 };
 
 export const completeTaskSyncOperation = async (
-  database: DB,
+  transaction: Transaction,
   operationId: string,
-): Promise<void> => {
-  await database.transaction(async transaction => {
-    const result = await transaction.execute(
-      `DELETE FROM task_sync_operations
-       WHERE operation_id = ? AND status = 'pending'
-       RETURNING task_id`,
-      [operationId],
-    );
-    const operation = result.rows[0];
-    if (!operation) {
-      return;
-    }
+): Promise<string | undefined> => {
+  const result = await transaction.execute(
+    `DELETE FROM task_sync_operations
+     WHERE operation_id = ? AND status = 'pending'
+     RETURNING task_id`,
+    [operationId],
+  );
+  const taskId = result.rows[0]?.task_id;
+  if (typeof taskId !== 'string') {
+    return;
+  }
 
-    await transaction.execute(
-      `UPDATE tasks
-       SET sync_status = 'synced'
-       WHERE id = ? AND sync_status = 'pending'
-         AND NOT EXISTS (
-           SELECT 1 FROM task_sync_operations WHERE task_id = tasks.id
-         )`,
-      [operation.task_id],
-    );
-  });
+  const remaining = await transaction.execute(
+    'SELECT 1 FROM task_sync_operations WHERE task_id = ? LIMIT 1',
+    [taskId],
+  );
+  return remaining.rows.length === 0 ? taskId : undefined;
 };

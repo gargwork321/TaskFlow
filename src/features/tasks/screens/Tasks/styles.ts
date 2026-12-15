@@ -18,38 +18,14 @@ export const createTasksStyles = (colors: {
       paddingTop: 8,
     },
     header: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      height: 48,
-      marginBottom: 12,
-    },
-    headerIcon: {
-      alignItems: 'flex-start',
       justifyContent: 'center',
-      width: 48,
+      marginBottom: 12,
+      minHeight: 48,
     },
     headerTitle: {
       color: colors.text,
-      flex: 1,
       fontSize: 21,
       fontWeight: '700',
-    },
-    notificationButton: {
-      alignItems: 'center',
-      height: 40,
-      justifyContent: 'center',
-      width: 40,
-    },
-    notificationDot: {
-      backgroundColor: APP_COLORS.danger,
-      borderColor: colors.background,
-      borderRadius: 5,
-      borderWidth: 1.5,
-      height: 10,
-      position: 'absolute',
-      right: 5,
-      top: 5,
-      width: 10,
     },
     filters: {
       flexDirection: 'row',
@@ -222,6 +198,12 @@ export const createTasksStyles = (colors: {
       shadowRadius: 8,
       elevation: 2,
     },
+    completionButton: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 48,
+      width: 48,
+    },
     completionIndicator: {
       alignItems: 'center',
       borderColor: colors.border,
@@ -229,7 +211,6 @@ export const createTasksStyles = (colors: {
       borderWidth: 2,
       height: 24,
       justifyContent: 'center',
-      marginRight: 14,
       width: 24,
     },
     completedIndicator: {
@@ -245,6 +226,8 @@ export const createTasksStyles = (colors: {
     taskContent: {
       flex: 1,
       gap: 8,
+      justifyContent: 'center',
+      minHeight: 48,
     },
     itemTitle: {
       color: colors.text,
@@ -258,6 +241,7 @@ export const createTasksStyles = (colors: {
     taskMetadataRow: {
       alignItems: 'center',
       flexDirection: 'row',
+      flexWrap: 'wrap',
       gap: 7,
     },
     priorityMetadata: {
@@ -286,8 +270,8 @@ export const createTasksStyles = (colors: {
     moreButton: {
       alignItems: 'center',
       justifyContent: 'center',
-      marginLeft: 6,
-      width: 24,
+      minHeight: 48,
+      width: 48,
     },
     iconColor: {
       color: colors.secondaryText,
@@ -324,7 +308,7 @@ export const createTasksStyles = (colors: {
       alignItems: 'center',
       flexDirection: 'row',
       gap: 10,
-      minHeight: 44,
+      minHeight: 48,
       paddingHorizontal: 9,
     },
     taskMenuText: {

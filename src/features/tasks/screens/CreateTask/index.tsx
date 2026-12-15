@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState, type ComponentRef } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -21,6 +21,7 @@ import {
 } from 'lucide-react-native';
 import { Dropdown } from 'react-native-element-dropdown';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useModalTitleFocus } from '../../../../shared/accessibility/useModalTitleFocus';
 import type { Task, TaskPriority } from '../../domain/Task';
 import { useAppTheme } from '../../../../shared/theme/useAppTheme';
 import { createCreateTaskStyles } from './styles';
@@ -102,6 +103,9 @@ const isValidTime = (value: string) =>
 const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
   const theme = useAppTheme();
   const styles = createCreateTaskStyles(theme.colors);
+  const descriptionInput = useRef<ComponentRef<typeof TextInput>>(null);
+  const { titleRef: clockTitleRef, focusTitle: focusClockTitle } =
+    useModalTitleFocus();
   const initialDueDate = initialTask?.dueDate
     ? new Date(initialTask.dueDate)
     : undefined;
@@ -298,13 +302,15 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
           <View style={styles.header}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Cancel creating task"
+              accessibilityLabel={
+                initialTask ? 'Cancel editing task' : 'Cancel creating task'
+              }
               onPress={onCancel}
               style={styles.headerButton}
             >
               <X color={theme.colors.text} size={24} />
             </Pressable>
-            <Text style={styles.headerTitle}>
+            <Text accessibilityRole="header" style={styles.headerTitle}>
               {initialTask ? 'Edit Task' : 'Create Task'}
             </Text>
             <Pressable
@@ -319,9 +325,13 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
           </View>
 
           <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Title *</Text>
+            <Text nativeID="task-title-label" style={styles.label}>
+              Title *
+            </Text>
             <TextInput
               accessibilityLabel="Task title"
+              accessibilityLabelledBy="task-title-label"
+              accessibilityHint="Required"
               maxLength={120}
               onChangeText={value => {
                 setTitle(value);
@@ -331,17 +341,31 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
               }}
               placeholder="e.g. Buy groceries"
               placeholderTextColor={theme.colors.secondaryText}
+              onSubmitEditing={() => descriptionInput.current?.focus()}
               returnKeyType="next"
               style={styles.field}
+              submitBehavior="submit"
               value={title}
             />
-            {error ? <Text style={styles.errorText}>{error}</Text> : null}
+            {error ? (
+              <Text
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
+                style={styles.errorText}
+              >
+                {error}
+              </Text>
+            ) : null}
           </View>
 
           <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Description</Text>
+            <Text nativeID="task-description-label" style={styles.label}>
+              Description
+            </Text>
             <TextInput
+              ref={descriptionInput}
               accessibilityLabel="Task description"
+              accessibilityLabelledBy="task-description-label"
               maxLength={500}
               multiline
               onChangeText={setDescription}
@@ -360,7 +384,8 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
                 return (
                   <Pressable
                     accessibilityRole="radio"
-                    accessibilityState={{ selected }}
+                    accessibilityLabel={`${option} priority`}
+                    accessibilityState={{ checked: selected }}
                     key={option}
                     onPress={() => setPriority(option)}
                     style={[
@@ -420,7 +445,11 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
                   >
                     <ChevronLeft color={theme.colors.text} size={22} />
                   </Pressable>
-                  <Text style={styles.monthTitle}>
+                  <Text
+                    accessibilityRole="header"
+                    accessibilityLiveRegion="polite"
+                    style={styles.monthTitle}
+                  >
                     {calendarMonth.toLocaleDateString(undefined, {
                       month: 'long',
                       year: 'numeric',
@@ -437,7 +466,12 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
                 </View>
                 <View style={styles.calendarGrid}>
                   {TASK_WEEKDAYS.map(day => (
-                    <Text key={day} style={styles.weekday}>
+                    <Text
+                      key={day}
+                      accessible={false}
+                      importantForAccessibility="no"
+                      style={styles.weekday}
+                    >
                       {day}
                     </Text>
                   ))}
@@ -452,7 +486,9 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
                     return (
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={formatDateLabel(date)}
+                        accessibilityLabel={date.toLocaleDateString(undefined, {
+                          dateStyle: 'full',
+                        })}
                         accessibilityState={{ selected }}
                         key={formatDate(date)}
                         onPress={() => selectCalendarDate(date)}
@@ -574,18 +610,26 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
       <Modal
         animationType="fade"
         onRequestClose={() => setShowTimePicker(false)}
+        onShow={focusClockTitle}
         transparent
         visible={showTimePicker}
       >
         <View style={styles.clockModalRoot}>
           <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close time picker"
+            accessible={false}
+            focusable={false}
+            importantForAccessibility="no"
             onPress={() => setShowTimePicker(false)}
             style={styles.clockBackdrop}
           />
-          <View style={styles.clockPicker}>
-            <Text style={styles.clockTitle}>Select due time</Text>
+          <View accessibilityViewIsModal style={styles.clockPicker}>
+            <Text
+              ref={clockTitleRef}
+              accessibilityRole="header"
+              style={styles.clockTitle}
+            >
+              Select due time
+            </Text>
             <View style={styles.clockHeader}>
               <Text style={styles.clockTime}>
                 {selectedTime.toLocaleTimeString(undefined, {
@@ -600,7 +644,7 @@ const CreateTask = ({ onCancel, onSave, initialTask }: CreateTaskProps) => {
                   return (
                     <Pressable
                       accessibilityRole="radio"
-                      accessibilityState={{ selected }}
+                      accessibilityState={{ checked: selected }}
                       key={isAfternoon ? 'pm' : 'am'}
                       onPress={() => setTimePeriod(isAfternoon)}
                       style={[

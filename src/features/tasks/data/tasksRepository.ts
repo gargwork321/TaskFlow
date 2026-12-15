@@ -1,6 +1,11 @@
 import { open } from '@op-engineering/op-sqlite';
 import type { DB, Scalar, Transaction } from '@op-engineering/op-sqlite';
-import type { Task } from '../domain/Task';
+import type {
+  Task,
+  TaskSyncPage,
+  TaskSyncRevision,
+  TaskSyncSnapshot,
+} from '../domain/Task';
 import {
   TASK_PRIORITIES,
   TASK_SYNC_STATUSES,
@@ -12,13 +17,14 @@ import {
   enqueueTaskSyncOperation,
   readReadyTaskSyncOperations,
   readTaskSyncSummary,
+  recoverInterruptedTaskSync,
   requeueFailedTaskSyncOperations,
   saveTaskSyncFailure,
 } from './taskSyncQueue';
 import type { TaskSyncFailure, TaskSyncSummary } from './taskSyncQueue';
 
 const DATABASE_NAME = 'taskflow.db';
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const syncStatusAfterEdit = `CASE WHEN EXISTS (
   SELECT 1 FROM task_sync_operations WHERE task_id = tasks.id AND status = 'failed'
@@ -100,14 +106,13 @@ const taskValues = (task: Task): Scalar[] => [
   task.deletedAt ?? null,
 ];
 
-const insertTask = async (transaction: Transaction, task: Task) => {
-  await transaction.execute(
-    `INSERT INTO tasks (
+const insertTaskSql = `INSERT INTO tasks (
       id, title, description, priority, is_completed, due_date, created_at,
       updated_at, sync_status, task_list, reminder, deleted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    taskValues(task),
-  );
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+const insertTask = async (transaction: Transaction, task: Task) => {
+  await transaction.execute(insertTaskSql, taskValues(task));
 };
 
 const updateTaskAndEnqueue = async (transaction: Transaction, task: Task) => {
@@ -167,6 +172,22 @@ const createTaskTables = async (transaction: Transaction) => {
     CREATE TABLE app_metadata (
       key TEXT PRIMARY KEY NOT NULL,
       value TEXT NOT NULL
+    )
+  `);
+};
+
+const createTaskSyncFeed = async (transaction: Transaction) => {
+  await transaction.execute(`
+    CREATE TABLE task_sync_feed (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      stream_id TEXT NOT NULL,
+      cursor INTEGER NOT NULL
+    )
+  `);
+  await transaction.execute(`
+    CREATE TABLE task_sync_versions (
+      task_id TEXT PRIMARY KEY NOT NULL,
+      version INTEGER NOT NULL
     )
   `);
 };
@@ -238,10 +259,15 @@ const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
         if (version === 1) {
           await backfillSyncQueue(transaction, seedTasks);
         }
-        await addTaskSyncRetrySchedule(transaction);
+        if (version < 3) {
+          await addTaskSyncRetrySchedule(transaction);
+        }
+        await createTaskSyncFeed(transaction);
         await transaction.execute(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       });
     }
+
+    await recoverInterruptedTaskSync(database);
 
     const seedResult = await database.execute(
       'SELECT value FROM app_metadata WHERE key = ?',
@@ -317,10 +343,144 @@ export const getTaskList = async (): Promise<TaskListSnapshot> =>
 export const listReadyTaskSyncOperations = async (now: number) =>
   readReadyTaskSyncOperations(await requireDatabase(), now);
 
+const readSyncFeed = async (connection: DB | Transaction) => {
+  const result = await connection.execute(
+    'SELECT stream_id, cursor FROM task_sync_feed WHERE singleton = 1',
+  );
+  const row = result.rows[0];
+  if (!row) {
+    return { streamId: null, cursor: 0 };
+  }
+  if (typeof row.stream_id !== 'string' || typeof row.cursor !== 'number') {
+    throw new Error('Invalid task sync feed cursor.');
+  }
+  return { streamId: row.stream_id, cursor: row.cursor };
+};
+
+export const getTaskSyncCursor = async () =>
+  readSyncFeed(await requireDatabase());
+
+const selectSyncStream = async (transaction: Transaction, streamId: string) => {
+  const feed = await readSyncFeed(transaction);
+  if (feed.streamId === streamId) {
+    return feed.cursor;
+  }
+  await transaction.execute('DELETE FROM task_sync_versions');
+  await transaction.execute(
+    `INSERT INTO task_sync_feed VALUES (1, ?, 0)
+     ON CONFLICT(singleton) DO UPDATE SET stream_id = excluded.stream_id, cursor = 0`,
+    [streamId],
+  );
+  return 0;
+};
+
+const applySyncSnapshot = async (
+  transaction: Transaction,
+  snapshot: TaskSyncSnapshot,
+  version?: number,
+  acceptEqualVersion = false,
+): Promise<boolean> => {
+  if (version !== undefined) {
+    const result = await transaction.execute(
+      `INSERT INTO task_sync_versions (task_id, version) VALUES (?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET version = excluded.version
+       WHERE excluded.version > task_sync_versions.version
+          OR (? = 1 AND excluded.version = task_sync_versions.version)
+       RETURNING version`,
+      [snapshot.id, version, Number(acceptEqualVersion)],
+    );
+    if (result.rows.length === 0) {
+      return false;
+    }
+  }
+
+  if ('deletedAt' in snapshot) {
+    const result = await transaction.execute(
+      "UPDATE tasks SET deleted_at = ?, updated_at = ?, sync_status = 'synced' WHERE id = ?",
+      [snapshot.deletedAt, snapshot.deletedAt, snapshot.id],
+    );
+    return result.rowsAffected > 0;
+  }
+
+  await transaction.execute(
+    `${insertTaskSql}
+     ON CONFLICT(id) DO UPDATE SET title = excluded.title, description = excluded.description,
+       priority = excluded.priority, is_completed = excluded.is_completed, due_date = excluded.due_date,
+       created_at = excluded.created_at, updated_at = excluded.updated_at, sync_status = excluded.sync_status,
+       task_list = excluded.task_list, reminder = excluded.reminder, deleted_at = excluded.deleted_at`,
+    taskValues({ ...snapshot, syncStatus: 'synced' }),
+  );
+  return true;
+};
+
+export const applyTaskSyncPage = async (
+  page: TaskSyncPage,
+): Promise<boolean> => {
+  const database = await requireDatabase();
+  let changed = false;
+  await database.transaction(async transaction => {
+    const cursor = await selectSyncStream(transaction, page.streamId);
+    for (const { version, task } of page.changes) {
+      if (version <= cursor) {
+        continue;
+      }
+      const queued = await transaction.execute(
+        'SELECT 1 FROM task_sync_operations WHERE task_id = ? LIMIT 1',
+        [task.id],
+      );
+      if (queued.rows.length === 0) {
+        changed =
+          (await applySyncSnapshot(transaction, task, version)) || changed;
+      }
+      // The final pending upload receives the server's current snapshot.
+    }
+    if (page.nextCursor > cursor) {
+      await transaction.execute(
+        'UPDATE task_sync_feed SET cursor = ? WHERE singleton = 1',
+        [page.nextCursor],
+      );
+    }
+  });
+  return changed;
+};
+
 export const acknowledgeTaskSyncOperation = async (
   operationId: string,
-): Promise<void> =>
-  completeTaskSyncOperation(await requireDatabase(), operationId);
+  snapshot?: TaskSyncSnapshot,
+  revision?: TaskSyncRevision,
+): Promise<void> => {
+  const database = await requireDatabase();
+  await database.transaction(async transaction => {
+    const taskId = await completeTaskSyncOperation(transaction, operationId);
+    // Keep the local view while any later operation for this task is queued.
+    if (taskId === undefined) {
+      return;
+    }
+
+    if (!snapshot) {
+      await transaction.execute(
+        "UPDATE tasks SET sync_status = 'synced' WHERE id = ? AND sync_status = 'pending'",
+        [taskId],
+      );
+      return;
+    }
+
+    if (snapshot.id !== taskId) {
+      throw new Error(
+        'The sync snapshot does not match the acknowledged task.',
+      );
+    }
+
+    if (revision) {
+      await selectSyncStream(transaction, revision.streamId);
+    }
+    await applySyncSnapshot(transaction, snapshot, revision?.version, true);
+    await transaction.execute(
+      "UPDATE tasks SET sync_status = 'synced' WHERE id = ? AND sync_status = 'pending'",
+      [taskId],
+    );
+  });
+};
 
 export const recordTaskSyncFailure = async (
   operationId: string,

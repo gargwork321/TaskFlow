@@ -6,7 +6,8 @@
     "android": "react-native run-android",
     "ios": "react-native run-ios",
     "lint": "eslint .",
-    "mock:sync": "node --experimental-sqlite scripts/mock-task-sync.cjs",
+    "mock:sync": "npm run sync:server",
+    "sync:server": "node --experimental-sqlite scripts/task-sync-server.cjs",
     "start": "react-native start",
     "test": "node --experimental-sqlite ./node_modules/jest/bin/jest.js"
   },
