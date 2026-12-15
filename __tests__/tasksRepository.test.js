@@ -807,3 +807,37 @@ test('upgrades legacy completions and syncs known completion times through reope
   ).toBeUndefined();
   expect(remoteSnapshot(task.id).completedAt).toBeUndefined();
 });
+
+test('stores device preferences across restarts without adding sync operations', async () => {
+  let repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  const defaults = await repository.getAppPreferences();
+  const preferences = {
+    ...defaults,
+    appearance: 'Dark',
+    defaultPriority: 'high',
+    defaultList: '',
+    defaultReminder: 'At due time',
+    startTab: 'Calendar',
+    defaultTaskSort: 'priority',
+    defaultCalendarView: 'Week',
+    weekStartsOn: 'Monday',
+    remindersEnabled: false,
+  };
+  await repository.saveAppPreferences(preferences);
+  repository = reopenRepository();
+  expect(await repository.getAppPreferences()).toEqual(preferences);
+  expect(await repository.listReadyTaskSyncOperations(Date.now())).toEqual([]);
+
+  sqlite
+    .prepare('UPDATE app_metadata SET value = ? WHERE key = ?')
+    .run(
+      JSON.stringify({ appearance: 'Dark', remindersEnabled: false }),
+      'app_preferences',
+    );
+  expect(await repository.getAppPreferences()).toEqual({
+    ...defaults,
+    appearance: 'Dark',
+    remindersEnabled: false,
+  });
+});

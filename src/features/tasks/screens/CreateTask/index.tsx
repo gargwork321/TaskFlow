@@ -27,18 +27,19 @@ import { useAppTheme } from '../../../../shared/theme/useAppTheme';
 import { createCreateTaskStyles } from './styles';
 import {
   DEFAULT_TASK_DUE_TIME,
+  getCalendarWeek,
   TASK_CLOCK_HOURS,
   TASK_CLOCK_MINUTES,
   TASK_LISTS,
   TASK_PRIORITIES,
   TASK_PRIORITY_COLORS,
   TASK_REMINDERS,
-  TASK_WEEKDAYS,
 } from '../../constants/taskConstants';
 import {
   TASK_REPEAT_FREQUENCIES,
   type TaskRecurrence,
 } from '../../domain/taskRecurrence';
+import { useAppPreferences } from '../../data/AppPreferencesProvider';
 import { askForTaskReminderPermission } from '../../reminders/taskReminders';
 
 type CreateTaskProps = {
@@ -51,10 +52,10 @@ type CreateTaskProps = {
 
 type DropdownOption = { label: string; value: string };
 
-const taskLists: DropdownOption[] = TASK_LISTS.map(value => ({
-  label: value,
-  value,
-}));
+const taskLists: DropdownOption[] = [
+  { label: 'No list', value: '' },
+  ...TASK_LISTS.map(value => ({ label: value, value })),
+];
 const repeatValues = ['Never', ...TASK_REPEAT_FREQUENCIES] as const;
 const repeatOptions = repeatValues.map(value => ({
   label: value,
@@ -122,6 +123,7 @@ const CreateTask = ({
   pickingDueDate = false,
 }: CreateTaskProps) => {
   const theme = useAppTheme();
+  const { preferences } = useAppPreferences();
   const styles = createCreateTaskStyles(theme.colors);
   const descriptionInput = useRef<ComponentRef<typeof TextInput>>(null);
   const { titleRef: clockTitleRef, focusTitle: focusClockTitle } =
@@ -134,7 +136,7 @@ const CreateTask = ({
     initialTask?.description ?? '',
   );
   const [priority, setPriority] = useState<TaskPriority>(
-    initialTask?.priority ?? 'medium',
+    initialTask?.priority ?? preferences.defaultPriority,
   );
   const [dueDate, setDueDate] = useState(
     initialDueDate && !Number.isNaN(initialDueDate.getTime())
@@ -168,17 +170,19 @@ const CreateTask = ({
     return noon;
   });
   const [taskList, setTaskList] = useState(
-    initialTask?.list ?? taskLists[0].value,
+    initialTask ? initialTask.list ?? '' : preferences.defaultList,
   );
   const [repeat, setRepeat] = useState<RepeatOption['value']>(
     initialTask?.recurrence?.frequency ?? 'Never',
   );
-  const [reminder, setReminder] = useState(
-    initialTask?.reminder ?? reminders[0].value,
+  const [reminderOverride, setReminder] = useState(
+    initialTask ? initialTask.reminder ?? 'None' : undefined,
   );
+  const reminder =
+    reminderOverride ?? (dueDate ? preferences.defaultReminder : 'None');
   const [error, setError] = useState('');
 
-  const saveTask = () => {
+  const saveTask = async () => {
     const normalizedTitle = title.trim();
     if (!normalizedTitle) {
       setError('Please enter a task title.');
@@ -231,6 +235,13 @@ const CreateTask = ({
             : new Date(dueDateTime).getDate(),
       };
     }
+    if (
+      preferences.remindersEnabled &&
+      reminder !== 'None' &&
+      reminder !== initialTask?.reminder
+    ) {
+      await askForTaskReminderPermission();
+    }
     onSave({
       ...initialTask,
       id,
@@ -242,18 +253,15 @@ const CreateTask = ({
       createdAt: initialTask?.createdAt ?? now,
       updatedAt: now,
       syncStatus: initialTask?.syncStatus ?? 'pending',
-      list: taskList,
+      list: taskList || undefined,
       reminder,
       recurrence,
     });
   };
 
+  const { weekdays, weekdayIndex } = getCalendarWeek(preferences.weekStartsOn);
+  const firstWeekday = weekdayIndex(calendarMonth);
   const calendarDays = Array.from({ length: 42 }, (_, index) => {
-    const firstWeekday = new Date(
-      calendarMonth.getFullYear(),
-      calendarMonth.getMonth(),
-      1,
-    ).getDay();
     const date = new Date(
       calendarMonth.getFullYear(),
       calendarMonth.getMonth(),
@@ -511,7 +519,7 @@ const CreateTask = ({
                   </Pressable>
                 </View>
                 <View style={styles.calendarGrid}>
-                  {TASK_WEEKDAYS.map(day => (
+                  {weekdays.map(day => (
                     <Text
                       key={day}
                       accessible={false}
@@ -646,12 +654,7 @@ const CreateTask = ({
               labelField="label"
               valueField="value"
               value={reminder}
-              onChange={(item: DropdownOption) => {
-                setReminder(item.value);
-                if (item.value !== 'None') {
-                  askForTaskReminderPermission();
-                }
-              }}
+              onChange={(item: DropdownOption) => setReminder(item.value)}
               maxHeight={220}
               dropdownPosition="top"
               activeColor={`${theme.colors.primary}18`}

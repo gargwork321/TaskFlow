@@ -6,8 +6,11 @@ import React from 'react';
 import {
   Alert,
   FlatList,
+  Linking,
   Modal,
+  StatusBar,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
 } from 'react-native';
@@ -16,15 +19,29 @@ import App from '../App';
 import {
   createTask,
   deleteTask,
+  getAppPreferences,
   getTaskList,
   initializeTasksDatabase,
+  retryFailedTaskSync,
+  saveAppPreferences,
   updateTaskFields,
 } from '../src/features/tasks/data/tasksRepository';
+import {
+  defaultPreferences,
+  type AppPreferences,
+} from '../src/features/tasks/domain/AppPreferences';
 import type { Task } from '../src/features/tasks/domain/Task';
 import { useTaskSync } from '../src/features/tasks/sync/useTaskSync';
+import {
+  getTaskReminderPermission,
+  syncTaskReminders,
+} from '../src/features/tasks/reminders/taskReminders';
 
 jest.mock('../src/features/tasks/data/tasksRepository', () => ({
   initializeTasksDatabase: jest.fn(),
+  getAppPreferences: jest.fn(),
+  saveAppPreferences: jest.fn(),
+  retryFailedTaskSync: jest.fn(),
   getTaskList: jest.fn(),
   createTask: jest.fn(),
   deleteTask: jest.fn(),
@@ -34,6 +51,7 @@ jest.mock('../src/features/tasks/data/tasksRepository', () => ({
 jest.mock('../src/features/tasks/reminders/taskReminders', () => ({
   syncTaskReminders: jest.fn(),
   askForTaskReminderPermission: jest.fn(),
+  getTaskReminderPermission: jest.fn(),
 }));
 
 jest.mock('../src/features/tasks/sync/useTaskSync', () => ({
@@ -73,6 +91,7 @@ const lowPriorityTask: Task = {
 
 let renderer: ReactTestRenderer.ReactTestRenderer;
 let tasks: Task[];
+let savedPreferences: AppPreferences;
 const requestSync = jest.fn();
 const taskSync = {
   connectionStatus: 'online',
@@ -133,6 +152,13 @@ const visibleTaskIds = () =>
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  savedPreferences = defaultPreferences;
+  jest
+    .mocked(getAppPreferences)
+    .mockImplementation(async () => savedPreferences);
+  jest.mocked(saveAppPreferences).mockImplementation(async preferences => {
+    savedPreferences = preferences;
+  });
   tasks = [activeTask, completedTask, lowPriorityTask];
   jest
     .mocked(initializeTasksDatabase)
@@ -892,4 +918,187 @@ test('Stats shows zero-count days, switches completion ranges, and opens a day',
   expect(dayTasks.map((task: Task) => task.id)).toEqual(['older']);
   await press('Back to stats');
   expect(chartDays()).toHaveLength(30);
+});
+
+test('Settings displays permission and sync state and opens the existing controls', async () => {
+  jest.mocked(getTaskReminderPermission).mockResolvedValue('Off');
+  const openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue();
+  await press('Settings');
+  expect(shows('Off')).toBe(true);
+  expect(shows('Online')).toBe(true);
+  expect(shows('0 pending · 0 failed')).toBe(true);
+
+  await press('Open device settings');
+  expect(openSettings).toHaveBeenCalledTimes(1);
+  await press('Sync now');
+  expect(requestSync).toHaveBeenCalledTimes(1);
+
+  jest
+    .mocked(useTaskSync)
+    .mockReturnValue({ ...taskSync, connectionStatus: 'offline' });
+  const syncListener = jest.mocked(useTaskSync).mock.lastCall?.[1];
+  await act(async () => {
+    syncListener?.({
+      ...snapshot(),
+      sync: { pending: 2, failed: 1, retrying: 0 },
+    });
+  });
+  expect(shows('Offline')).toBe(true);
+  expect(shows('2 pending · 1 failed')).toBe(true);
+  const syncButton = renderer.root.findAll(
+    node =>
+      node.props.accessibilityRole === 'button' &&
+      typeof node.props.onPress === 'function' &&
+      node.findAllByType(Text).some(text => text.props.children === 'Sync now'),
+  )[0];
+  expect(syncButton?.props.disabled).toBe(true);
+  await press('Retry failed sync');
+  expect(retryFailedTaskSync).toHaveBeenCalledTimes(1);
+});
+
+const chooseSettingsOption = async (label: string, value: string) => {
+  const control = renderer.root.findAll(
+    node =>
+      node.props.accessibilityLabel === label &&
+      typeof node.props.onChange === 'function',
+  )[0];
+  expect(control).toBeDefined();
+  await act(async () => control.props.onChange({ value }));
+};
+
+test('Settings persists appearance and applies task defaults to both creation screens', async () => {
+  jest.mocked(getTaskReminderPermission).mockResolvedValue('Allowed');
+  await press('Settings');
+  await press('Dark', 'radio');
+  expect(renderer.root.findByType(StatusBar).props.barStyle).toBe(
+    'light-content',
+  );
+
+  await chooseSettingsOption('Default priority', 'high');
+  await chooseSettingsOption('Default list', 'Work');
+  await chooseSettingsOption('Default reminder', '15 minutes before');
+
+  await act(async () => renderer.unmount());
+  await act(async () => {
+    renderer = ReactTestRenderer.create(<App />);
+  });
+  expect(renderer.root.findByType(StatusBar).props.barStyle).toBe(
+    'light-content',
+  );
+
+  await press('Add task');
+  await typeText('Task title', 'No deadline');
+  await press('Save');
+  expect(createTask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      title: 'No deadline',
+      priority: 'high',
+      list: 'Work',
+      reminder: 'None',
+    }),
+  );
+
+  await press('Calendar');
+  const today = new Date().toLocaleDateString(undefined, { dateStyle: 'full' });
+  await press(`Add task for ${today}`);
+  await typeText('Task title', 'Scheduled');
+  await press('Save');
+  expect(createTask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      title: 'Scheduled',
+      priority: 'high',
+      list: 'Work',
+      reminder: '15 minutes before',
+    }),
+  );
+});
+
+test('Settings pauses and restores local reminders without editing tasks', async () => {
+  jest.mocked(getTaskReminderPermission).mockResolvedValue('Allowed');
+  await press('Settings');
+  const toggle = () => renderer.root.findByType(Switch);
+  await act(async () => toggle().props.onValueChange(false));
+  expect(savedPreferences.remindersEnabled).toBe(false);
+  expect(syncTaskReminders).toHaveBeenLastCalledWith(tasks, false);
+
+  await act(async () => renderer.unmount());
+  await act(async () => {
+    renderer = ReactTestRenderer.create(<App />);
+  });
+  await press('Settings');
+  expect(toggle().props.value).toBe(false);
+  await act(async () => toggle().props.onValueChange(true));
+  expect(savedPreferences.remindersEnabled).toBe(true);
+  expect(syncTaskReminders).toHaveBeenLastCalledWith(tasks, true);
+  expect(updateTaskFields).not.toHaveBeenCalled();
+});
+
+test('Settings applies startup, sorting, and Calendar preferences across restart', async () => {
+  await press('Settings');
+  await chooseSettingsOption('Start tab', 'Calendar');
+  await chooseSettingsOption('Default task sort', 'priority');
+  await chooseSettingsOption('Default Calendar view', 'Week');
+  await chooseSettingsOption('Week starts on', 'Monday');
+
+  await press('Tasks');
+  expect(visibleTaskIds()).toEqual([
+    completedTask.id,
+    activeTask.id,
+    lowPriorityTask.id,
+  ]);
+
+  await act(async () => renderer.unmount());
+  await act(async () => {
+    renderer = ReactTestRenderer.create(<App />);
+  });
+  expect(shows('Week agenda')).toBe(true);
+  const labels = renderer.root
+    .findAllByType(Text)
+    .map(node => node.props.children);
+  expect(labels.indexOf('Mon')).toBeGreaterThanOrEqual(0);
+  expect(labels.indexOf('Mon')).toBeLessThan(labels.indexOf('Sun'));
+
+  const today = new Date();
+  const monday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - ((today.getDay() + 6) % 7),
+    12,
+  );
+  const sunday = new Date(
+    monday.getFullYear(),
+    monday.getMonth(),
+    monday.getDate() + 6,
+    12,
+  );
+  const shortDate = (day: Date) =>
+    day.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  expect(shows(`${shortDate(monday)} – ${shortDate(sunday)}`)).toBe(true);
+  await press('Month');
+  expect(shows('Week agenda')).toBe(false);
+  expect(savedPreferences.defaultCalendarView).toBe('Week');
+});
+
+test('Settings confirms a preference reset and leaves saved tasks alone', async () => {
+  await press('Settings');
+  await press('Dark', 'radio');
+  await chooseSettingsOption('Week starts on', 'Monday');
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  jest.mocked(saveAppPreferences).mockClear();
+
+  expect(shows('About TaskFlow')).toBe(true);
+  expect(shows('Project version')).toBe(true);
+  await press('Reset preferences');
+  expect(saveAppPreferences).not.toHaveBeenCalled();
+  expect(alert.mock.lastCall?.[0]).toBe('Reset preferences?');
+  await act(async () => {
+    await alert.mock.lastCall?.[2]
+      ?.find(button => button.text === 'Reset preferences')
+      ?.onPress?.();
+  });
+  expect(saveAppPreferences).toHaveBeenCalledWith(defaultPreferences);
+  expect(savedPreferences).toEqual(defaultPreferences);
+  expect(createTask).not.toHaveBeenCalled();
+  expect(updateTaskFields).not.toHaveBeenCalled();
+  expect(deleteTask).not.toHaveBeenCalled();
 });

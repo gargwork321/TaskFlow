@@ -26,6 +26,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useModalTitleFocus } from '../../../../shared/accessibility/useModalTitleFocus';
 import { useAppTheme } from '../../../../shared/theme/useAppTheme';
 import { createTasksStyles } from './styles';
+import { useAppPreferences } from '../../data/AppPreferencesProvider';
 import { useTaskData } from '../../data/TaskDataProvider';
 import type { Task, TaskPriority } from '../../domain/Task';
 import CreateTask from '../CreateTask';
@@ -36,10 +37,11 @@ import {
   TASK_FILTERS,
   TASK_PRIORITIES,
   TASK_PRIORITY_COLORS,
+  TASK_SORT_OPTIONS,
+  type TaskSort,
 } from '../../constants/taskConstants';
 import {
   createTask as createTaskInDatabase,
-  retryFailedTaskSync,
   saveTask,
   updateTaskFields,
 } from '../../data/tasksRepository';
@@ -52,13 +54,6 @@ type MenuPosition = { top: number; right: number };
 
 const emptyTaskList: Task[] = [];
 const priorityFilterOptions = [null, ...TASK_PRIORITIES] as const;
-const taskSortOptions = [
-  { value: 'createdAt', label: 'Newest first' },
-  { value: 'dueDate', label: 'Earliest due date' },
-  { value: 'priority', label: 'Highest priority' },
-] as const;
-type TaskSortOption = (typeof taskSortOptions)[number];
-
 const getSortTimestamp = (date: string | undefined, fallback: number) => {
   const timestamp = Date.parse(date ?? '');
   return Number.isNaN(timestamp) ? fallback : timestamp;
@@ -69,7 +64,7 @@ const compareByCreationDate = (first: Task, second: Task) =>
   getSortTimestamp(first.createdAt, Number.MIN_SAFE_INTEGER);
 
 const taskSortComparators: Record<
-  TaskSortOption['value'],
+  TaskSort,
   (first: Task, second: Task) => number
 > = {
   createdAt: compareByCreationDate,
@@ -249,9 +244,14 @@ const Tasks = () => {
     [],
   );
   const [searchText, setSearchText] = useState('');
-  const [sortOption, setSortOption] = useState<TaskSortOption>(
-    taskSortOptions[0],
-  );
+  const {
+    preferences: { defaultTaskSort },
+  } = useAppPreferences();
+  const [sortOption, setSortOption] = useState(defaultTaskSort);
+
+  useEffect(() => {
+    setSortOption(defaultTaskSort);
+  }, [defaultTaskSort]);
   const [showSortMenu, setShowSortMenu] = useState(false);
   const { titleRef: sortTitleRef, focusTitle: focusSortTitle } =
     useModalTitleFocus();
@@ -269,6 +269,7 @@ const Tasks = () => {
     syncingTaskId,
     syncUnavailable,
     requestSync,
+    retryFailedSync,
     reloadTasks: reloadTaskList,
   } = useTaskData();
   const tasks = taskList?.tasks ?? emptyTaskList;
@@ -318,14 +319,12 @@ const Tasks = () => {
       return matchesFilter && matchesSearch && matchesPriority;
     });
 
-    return filteredTasks.sort(taskSortComparators[sortOption.value]);
+    return filteredTasks.sort(taskSortComparators[sortOption]);
   }, [filter, searchText, selectedPriorities, sortOption, tasks]);
 
   const retrySync = async () => {
     try {
-      await retryFailedTaskSync();
-      await reloadTaskList();
-      requestSync();
+      await retryFailedSync();
     } catch (error) {
       reportDatabaseError('retry sync', error);
     }
@@ -457,7 +456,10 @@ const Tasks = () => {
           accessibilityRole="button"
           accessibilityLabel="Sort tasks"
           accessibilityState={{ expanded: showSortMenu }}
-          accessibilityValue={{ text: sortOption.label }}
+          accessibilityValue={{
+            text: TASK_SORT_OPTIONS.find(option => option.value === sortOption)
+              ?.label,
+          }}
           onPress={() => {
             Keyboard.dismiss();
             setShowSortMenu(true);
@@ -661,15 +663,15 @@ const Tasks = () => {
             >
               Sort tasks
             </Text>
-            {taskSortOptions.map(option => {
-              const selected = option.value === sortOption.value;
+            {TASK_SORT_OPTIONS.map(option => {
+              const selected = option.value === sortOption;
               return (
                 <Pressable
                   key={option.value}
                   accessibilityRole="radio"
                   accessibilityState={{ checked: selected }}
                   onPress={() => {
-                    setSortOption(option);
+                    setSortOption(option.value);
                     setShowSortMenu(false);
                   }}
                   style={styles.sortMenuOption}

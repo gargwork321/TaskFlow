@@ -13,10 +13,12 @@ import { Check, ChevronLeft, ChevronRight, Clock3 } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../../../shared/theme/useAppTheme';
 import {
+  CALENDAR_VIEWS,
+  getCalendarWeek,
   TASK_FILTERS,
   TASK_PRIORITY_COLORS,
-  TASK_WEEKDAYS,
 } from '../../constants/taskConstants';
+import { useAppPreferences } from '../../data/AppPreferencesProvider';
 import { useTaskData } from '../../data/TaskDataProvider';
 import { createTask } from '../../data/tasksRepository';
 import type { Task } from '../../domain/Task';
@@ -26,7 +28,7 @@ import { reportDatabaseError } from '../taskActions';
 import TaskDetailsModal from '../TaskDetails/TaskDetailsModal';
 import { createCalendarStyles } from './styles';
 
-const calendarViews = ['Month', 'Week', 'Overdue', 'Unscheduled'] as const;
+const calendarViews = [...CALENDAR_VIEWS, 'Overdue', 'Unscheduled'] as const;
 type CalendarView = (typeof calendarViews)[number];
 type TaskFilter = (typeof TASK_FILTERS)[number];
 
@@ -56,7 +58,14 @@ const Calendar = () => {
   const styles = createCalendarStyles(colors);
   const [selectedDate, setSelectedDate] = useState(() => new Date());
   const [today, setToday] = useState(() => new Date());
-  const [view, setView] = useState<CalendarView>('Month');
+  const {
+    preferences: { defaultCalendarView, weekStartsOn },
+  } = useAppPreferences();
+  const [view, setView] = useState<CalendarView>(defaultCalendarView);
+  const { weekdays, weekdayIndex } = getCalendarWeek(weekStartsOn);
+  useEffect(() => {
+    setView(defaultCalendarView);
+  }, [defaultCalendarView]);
   const [filter, setFilter] = useState<TaskFilter>('All');
   const [newTaskDate, setNewTaskDate] = useState<Date | null>(null);
   const [detailsTaskId, setDetailsTaskId] = useState<string | null>(null);
@@ -112,7 +121,7 @@ const Calendar = () => {
   const year = selectedDate.getFullYear();
   const month = selectedDate.getMonth();
   const firstDay = new Date(year, month, 1, 12);
-  const weekStart = offsetDays(selectedDate, -selectedDate.getDay());
+  const weekStart = offsetDays(selectedDate, -weekdayIndex(selectedDate));
   const rangeStart = weekly ? weekStart : firstDay;
   const rangeEnd = weekly
     ? offsetDays(weekStart, 7)
@@ -176,17 +185,15 @@ const Calendar = () => {
     };
   }, [tasks, filter, rangeStartTime, rangeEndTime, today]);
 
-  const firstWeekday = firstDay.getDay();
+  const firstWeekday = weekdayIndex(firstDay);
   const daysInMonth = new Date(year, month + 1, 0, 12).getDate();
-  const weekDates = TASK_WEEKDAYS.map((_, index) =>
-    offsetDays(weekStart, index),
-  );
+  const weekDates = weekdays.map((_, index) => offsetDays(weekStart, index));
   const weeks = weekly
     ? [weekDates]
     : Array.from(
         { length: Math.ceil((firstWeekday + daysInMonth) / 7) },
         (_row, week) =>
-          TASK_WEEKDAYS.map((_, index) => {
+          weekdays.map((_, index) => {
             const day = week * 7 + index - firstWeekday + 1;
             return day >= 1 && day <= daysInMonth
               ? new Date(year, month, day, 12)
@@ -326,7 +333,7 @@ const Calendar = () => {
                 </View>
 
                 <View style={styles.week}>
-                  {TASK_WEEKDAYS.map(weekday => (
+                  {weekdays.map(weekday => (
                     <Text
                       key={weekday}
                       accessible={false}

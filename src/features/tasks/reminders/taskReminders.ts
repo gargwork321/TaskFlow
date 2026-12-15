@@ -7,11 +7,22 @@ import type { Task } from '../domain/Task';
 
 const notificationPrefix = 'task-reminder:';
 const channelId = 'task-reminders';
+const smallIcon = 'ic_taskflow_notification';
 const reminderMinutes = new Map<string, number>([
   ['At due time', 0],
   ['15 minutes before', 15],
   ['1 hour before', 60],
 ]);
+
+export const getTaskReminderPermission = async () => {
+  const { authorizationStatus } = await notifee.getNotificationSettings();
+  if (authorizationStatus >= AuthorizationStatus.AUTHORIZED) {
+    return 'Allowed';
+  }
+  return authorizationStatus === AuthorizationStatus.NOT_DETERMINED
+    ? 'Not requested'
+    : 'Off';
+};
 
 export const askForTaskReminderPermission = async () => {
   try {
@@ -33,21 +44,23 @@ export const askForTaskReminderPermission = async () => {
 
 let reminderUpdate = Promise.resolve();
 
-export const syncTaskReminders = (tasks: Task[]) => {
+export const syncTaskReminders = (tasks: Task[], enabled = true) => {
   reminderUpdate = reminderUpdate
-    .then(() => reconcileTaskReminders(tasks))
+    .then(() => reconcileTaskReminders(tasks, enabled))
     .catch(error => console.warn('Could not update task reminders.', error));
   return reminderUpdate;
 };
 
-const reconcileTaskReminders = async (tasks: Task[]) => {
-  const { authorizationStatus } = await notifee.getNotificationSettings();
-  if (authorizationStatus < AuthorizationStatus.AUTHORIZED) {
-    return;
+const reconcileTaskReminders = async (tasks: Task[], enabled: boolean) => {
+  if (enabled) {
+    const { authorizationStatus } = await notifee.getNotificationSettings();
+    if (authorizationStatus < AuthorizationStatus.AUTHORIZED) {
+      return;
+    }
   }
 
   const now = Date.now();
-  const reminders = tasks.flatMap(task => {
+  const reminders = (enabled ? tasks : []).flatMap(task => {
     const minutes = reminderMinutes.get(task.reminder ?? '');
     if (task.isCompleted || minutes === undefined || !task.dueDate) {
       return [];
@@ -86,7 +99,9 @@ const reconcileTaskReminders = async (tasks: Task[]) => {
     return (
       scheduled?.notification.title !== title ||
       scheduled.trigger.type !== TriggerType.TIMESTAMP ||
-      scheduled.trigger.timestamp !== timestamp
+      scheduled.trigger.timestamp !== timestamp ||
+      (Platform.OS === 'android' &&
+        scheduled.notification.android?.smallIcon !== smallIcon)
     );
   });
   if (changed.length && Platform.OS === 'android') {
@@ -102,7 +117,11 @@ const reconcileTaskReminders = async (tasks: Task[]) => {
         id,
         title,
         body: 'Task due reminder',
-        android: { channelId, pressAction: { id: 'default' } },
+        android: {
+          channelId,
+          smallIcon,
+          pressAction: { id: 'default' },
+        },
         ios: {
           foregroundPresentationOptions: {
             banner: true,
