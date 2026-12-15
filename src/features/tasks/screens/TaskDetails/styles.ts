@@ -21,20 +21,22 @@ export const createTaskDetailsStyles = (colors: {
     header: {
       alignItems: 'center',
       flexDirection: 'row',
-      height: 54,
+      minHeight: 54,
       justifyContent: 'space-between',
       marginBottom: 22,
     },
     headerButton: {
       alignItems: 'center',
-      height: 44,
+      height: 48,
       justifyContent: 'center',
-      width: 44,
+      width: 48,
     },
     headerTitle: {
       color: colors.text,
+      flexShrink: 1,
       fontSize: 20,
       fontWeight: '700',
+      textAlign: 'center',
     },
     taskSummary: {
       alignItems: 'flex-start',
@@ -44,13 +46,13 @@ export const createTaskDetailsStyles = (colors: {
     completionButton: {
       alignItems: 'center',
       borderColor: colors.primary,
-      borderRadius: 20,
+      borderRadius: 24,
       borderWidth: 2,
-      height: 40,
+      height: 48,
       justifyContent: 'center',
       marginRight: 16,
       marginTop: 4,
-      width: 40,
+      width: 48,
     },
     completedButton: {
       backgroundColor: colors.primary,
@@ -118,6 +120,7 @@ export const createTaskDetailsStyles = (colors: {
       borderBottomColor: colors.border,
       borderBottomWidth: 1,
       flexDirection: 'row',
+      flexWrap: 'wrap',
       justifyContent: 'space-around',
       marginBottom: 12,
       paddingBottom: 18,
@@ -125,6 +128,7 @@ export const createTaskDetailsStyles = (colors: {
     actionButton: {
       alignItems: 'center',
       gap: 8,
+      minHeight: 48,
       minWidth: 76,
       padding: 8,
     },

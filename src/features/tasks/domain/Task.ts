@@ -1,4 +1,3 @@
-
 export type TaskPriority = 'low' | 'medium' | 'high';
 
 export type TaskSyncStatus = 'synced' | 'pending' | 'failed';
@@ -17,3 +16,16 @@ export interface Task {
   reminder?: string;
   deletedAt?: string;
 }
+
+export type TaskSyncSnapshot =
+  | Omit<Task, 'syncStatus' | 'deletedAt'>
+  | { id: string; deletedAt: string };
+
+export type TaskSyncRevision = { streamId: string; version: number };
+
+export type TaskSyncPage = {
+  streamId: string;
+  nextCursor: number;
+  hasMore: boolean;
+  changes: { version: number; task: TaskSyncSnapshot }[];
+};

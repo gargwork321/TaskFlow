@@ -1,9 +1,12 @@
 /* eslint-env es2020 */
 
+import { Buffer } from 'node:buffer';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Readable } from 'node:stream';
+import { createTaskSyncHandler } from '../scripts/task-sync-server.cjs';
 
 const date = '2026-12-07T12:00:00.000Z';
 const createTask = (id, title) => ({
@@ -17,10 +20,12 @@ const createTask = (id, title) => ({
 });
 
 const endpoint = 'http://127.0.0.1:3001/task-operations';
+const changeEndpoint = 'http://127.0.0.1:3001/task-changes';
 const originalFetch = globalThis.fetch;
 let directory;
 let sqlite;
 let closeConnection;
+let remoteDatabase;
 
 const reopenRepository = () => {
   closeConnection?.();
@@ -74,15 +79,85 @@ const syncAcknowledgement = operationId => ({
   json: async () => ({ operationId }),
 });
 
+const openMockApi = (filename = 'remote.db') => {
+  remoteDatabase?.close();
+  remoteDatabase = new DatabaseSync(join(directory, filename));
+  const handleRequest = createTaskSyncHandler(remoteDatabase);
+  return async (url, { body, headers, method } = {}) => {
+    const parsedUrl = new URL(url);
+    const request = Readable.from(body ? [Buffer.from(body)] : []);
+    Object.assign(request, {
+      headers: { 'content-type': headers?.['Content-Type'] },
+      method: method ?? 'GET',
+      url: parsedUrl.pathname + parsedUrl.search,
+    });
+    let status;
+    let receipt;
+    await handleRequest(request, {
+      writeHead: code => {
+        status = code;
+      },
+      end: data => {
+        receipt = JSON.parse(data);
+      },
+    });
+    return {
+      status,
+      ok: status >= 200 && status < 300,
+      json: async () => receipt,
+    };
+  };
+};
+
+const remoteSnapshot = id => {
+  const row = remoteDatabase
+    .prepare('SELECT snapshot FROM remote_tasks WHERE task_id = ?')
+    .get(id);
+  return row && JSON.parse(row.snapshot);
+};
+
+const sendRemoteOperation = async (
+  fetchMockApi,
+  operationType,
+  payload,
+  operationId = 'a'.repeat(32),
+  expectedStatus = 200,
+) => {
+  const response = await fetchMockApi(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      operationId,
+      taskId: payload.id,
+      operationType,
+      payload,
+    }),
+  });
+  expect(response.status).toBe(expectedStatus);
+  return response.json();
+};
+
+const sync = (signal = new AbortController().signal) =>
+  loadSyncService().syncPendingTaskOperations(endpoint, signal);
+
+const download = () =>
+  loadSyncService().downloadTaskChanges(
+    changeEndpoint,
+    new AbortController().signal,
+  );
+
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'taskflow-test-'));
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  jest.useRealTimers();
   jest.restoreAllMocks();
   closeConnection?.();
   closeConnection = undefined;
+  remoteDatabase?.close();
+  remoteDatabase = undefined;
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -232,4 +307,384 @@ test('preserves retry timing and the operation ID when an acknowledgement is los
   expect(retryFetch).toHaveBeenCalledTimes(1);
   expect(retryFetch.mock.calls[0][1]?.body).toBe(sentBody);
   expect((await repository.getTaskList()).tasks[0].syncStatus).toBe('synced');
+});
+
+test('keeps an offline deletion queued across restart until the mock API acknowledges it', async () => {
+  jest.useFakeTimers({ now: new Date('2026-12-07T12:01:00.000Z') });
+  let repository = reopenRepository();
+  const mockApi = openMockApi();
+  globalThis.fetch = jest.fn(mockApi);
+  const task = createTask('offline-delete', 'Remove me');
+  await repository.initializeTasksDatabase([]);
+  await repository.createTask(task);
+  await sync();
+  expect(remoteSnapshot(task.id)).toMatchObject({ title: task.title });
+
+  await repository.deleteTask(task.id);
+  const [deletion] = await repository.listReadyTaskSyncOperations(Date.now());
+  const tombstone = JSON.parse(deletion.payloadJson);
+  repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  expect(await repository.getTaskList()).toEqual({
+    tasks: [],
+    sync: { pending: 1, failed: 0, retrying: 0 },
+  });
+  expect(await repository.listReadyTaskSyncOperations(Date.now())).toEqual([
+    deletion,
+  ]);
+
+  const offline = new AbortController();
+  offline.abort();
+  await sync(offline.signal);
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+  expect(remoteSnapshot(task.id)).toMatchObject({ title: task.title });
+
+  await sync();
+  expect(remoteSnapshot(task.id)).toEqual(tombstone);
+  expect(await repository.getTaskList()).toEqual({
+    tasks: [],
+    sync: { pending: 0, failed: 0, retrying: 0 },
+  });
+  expect(
+    sqlite
+      .prepare('SELECT deleted_at, sync_status FROM tasks WHERE id = ?')
+      .get(task.id),
+  ).toMatchObject({ deleted_at: tombstone.deletedAt, sync_status: 'synced' });
+});
+
+test('replays an interrupted upload after both databases reopen without applying it twice', async () => {
+  let repository = reopenRepository();
+  let mockApi = openMockApi();
+  await repository.initializeTasksDatabase([]);
+  const task = createTask('interrupted', 'First upload');
+  await repository.createTask(task);
+  const [operation] = await repository.listReadyTaskSyncOperations(Date.now());
+  const interrupted = new AbortController();
+  const firstFetch = jest.fn(async (...args) => {
+    const response = await mockApi(...args);
+    interrupted.abort();
+    return response;
+  });
+  globalThis.fetch = firstFetch;
+  await sync(interrupted.signal);
+  const sentBody = firstFetch.mock.calls[0][1].body;
+  expect(remoteSnapshot(task.id)).toMatchObject({ title: task.title });
+
+  // An edit at the same timestamp wins by server arrival order. Replaying the
+  // interrupted operation must leave that edit in place.
+  const otherEdit = { ...task, title: 'Second client edit' };
+  await sendRemoteOperation(mockApi, 'update', otherEdit);
+  repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  mockApi = openMockApi();
+  expect(await repository.listReadyTaskSyncOperations(Date.now())).toEqual([
+    operation,
+  ]);
+  const replayFetch = jest.fn(mockApi);
+  globalThis.fetch = replayFetch;
+  await sync();
+
+  expect(replayFetch.mock.calls[0][1].body).toBe(sentBody);
+  expect(
+    remoteDatabase
+      .prepare('SELECT COUNT(*) AS count FROM applied_operations')
+      .get().count,
+  ).toBe(2);
+  expect(remoteSnapshot(task.id)).toMatchObject({ title: otherEdit.title });
+  const result = await repository.getTaskList();
+  expect(result.tasks[0]).toMatchObject({
+    title: otherEdit.title,
+    syncStatus: 'synced',
+  });
+  expect(result.sync.pending).toBe(0);
+});
+
+test('recovers a persisted processing row with its original operation ID', async () => {
+  let repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  await repository.createTask(createTask('processing', 'Resume processing'));
+  const [operation] = await repository.listReadyTaskSyncOperations(Date.now());
+  sqlite
+    .prepare(
+      "UPDATE task_sync_operations SET status = 'processing' WHERE operation_id = ?",
+    )
+    .run(operation.operationId);
+
+  repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  expect(await repository.listReadyTaskSyncOperations(Date.now())).toEqual([
+    operation,
+  ]);
+});
+
+test('keeps later queued edits visible until the remote winner can safely be applied', async () => {
+  jest.useFakeTimers({ now: new Date(date) });
+  const repository = reopenRepository();
+  const mockApi = openMockApi();
+  await repository.initializeTasksDatabase([]);
+  const task = createTask('conflicting-edits', 'Earlier local create');
+  const localEdit = { ...task, title: 'Later local edit' };
+  const remoteEdit = {
+    ...task,
+    title: 'Newest remote edit',
+    isCompleted: true,
+    list: 'Work',
+    updatedAt: '2026-12-07T12:02:00.000Z',
+  };
+  await repository.createTask(task);
+  jest.setSystemTime(new Date('2026-12-07T12:01:00.000Z'));
+  await repository.saveTask(localEdit);
+  await sendRemoteOperation(mockApi, 'update', remoteEdit);
+
+  globalThis.fetch = jest.fn(async (...args) => {
+    expect((await repository.getTaskList()).tasks[0].title).toBe(
+      localEdit.title,
+    );
+    return mockApi(...args);
+  });
+  await sync();
+  expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  expect(remoteSnapshot(task.id)).toMatchObject({ title: remoteEdit.title });
+  expect(await repository.getTaskList()).toEqual({
+    tasks: [{ ...remoteEdit, syncStatus: 'synced' }],
+    sync: { pending: 0, failed: 0, retrying: 0 },
+  });
+});
+
+test.each(['equal-time delete', 'newer edit'])(
+  'resolves a delete and edit conflict in favor of the %s',
+  async winner => {
+    jest.useFakeTimers({ now: new Date(date) });
+    const repository = reopenRepository();
+    const mockApi = openMockApi();
+    globalThis.fetch = jest.fn(mockApi);
+    await repository.initializeTasksDatabase([]);
+    const task = createTask('delete-conflict', 'Original task');
+    await repository.createTask(task);
+    await sync();
+
+    const deletedAt = '2026-12-07T12:01:00.000Z';
+    const updatedAt =
+      winner === 'newer edit' ? '2026-12-07T12:02:00.000Z' : deletedAt;
+    const edit = { ...task, title: 'Remote edit', updatedAt };
+    jest.setSystemTime(new Date(deletedAt));
+    await repository.deleteTask(task.id);
+    await sendRemoteOperation(mockApi, 'update', edit);
+    await sync();
+
+    const result = await repository.getTaskList();
+    expect(result.sync.pending).toBe(0);
+    if (winner === 'equal-time delete') {
+      expect(result.tasks).toEqual([]);
+      expect(remoteSnapshot(task.id)).toEqual({ id: task.id, deletedAt });
+      await sendRemoteOperation(mockApi, 'update', edit, 'b'.repeat(32));
+      expect(remoteSnapshot(task.id)).toEqual({ id: task.id, deletedAt });
+    } else {
+      expect(result.tasks).toEqual([{ ...edit, syncStatus: 'synced' }]);
+      expect(remoteSnapshot(task.id)).toMatchObject({ title: edit.title });
+    }
+  },
+);
+
+test('persists feed versions and pages them across a server restart', async () => {
+  let api = openMockApi();
+  const firstTask = createTask('first-feed-task', 'First');
+  const secondTask = createTask('second-feed-task', 'Second');
+  const first = await sendRemoteOperation(api, 'create', firstTask);
+  const second = await sendRemoteOperation(
+    api,
+    'create',
+    secondTask,
+    'b'.repeat(32),
+  );
+  expect(second.version).toBeGreaterThan(first.version);
+
+  api = openMockApi();
+  const firstPage = await (await api(`${changeEndpoint}?limit=1`)).json();
+  expect(firstPage).toMatchObject({
+    streamId: first.streamId,
+    nextCursor: first.version,
+    hasMore: true,
+    changes: [{ version: first.version, task: { id: firstTask.id } }],
+  });
+  const secondPage = await (
+    await api(
+      `${changeEndpoint}?after=${first.version}&stream=${first.streamId}&limit=1`,
+    )
+  ).json();
+  expect(secondPage).toMatchObject({
+    nextCursor: second.version,
+    hasMore: false,
+    changes: [{ version: second.version, task: { id: secondTask.id } }],
+  });
+  expect(await sendRemoteOperation(api, 'create', firstTask)).toEqual(first);
+  await sendRemoteOperation(
+    api,
+    'create',
+    { ...firstTask, title: 'Reused ID' },
+    'a'.repeat(32),
+    409,
+  );
+  expect(remoteSnapshot(firstTask.id).title).toBe(firstTask.title);
+});
+
+test('downloads remote tasks and deletions and resumes from the stored cursor', async () => {
+  let repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  const api = openMockApi();
+  globalThis.fetch = jest.fn(api);
+  const task = createTask('downloaded', 'Remote task');
+  const create = await sendRemoteOperation(api, 'create', task);
+  expect(await download()).toEqual({ changed: true, available: true });
+  expect((await repository.getTaskList()).tasks).toEqual([
+    { ...task, syncStatus: 'synced' },
+  ]);
+
+  repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  expect(await repository.getTaskSyncCursor()).toEqual({
+    streamId: create.streamId,
+    cursor: create.version,
+  });
+  const tombstone = { id: task.id, deletedAt: '2026-12-07T12:01:00.000Z' };
+  const deletion = await sendRemoteOperation(
+    api,
+    'delete',
+    tombstone,
+    'b'.repeat(32),
+  );
+  expect(await download()).toEqual({ changed: true, available: true });
+  expect((await repository.getTaskList()).tasks).toEqual([]);
+  expect(await repository.getTaskSyncCursor()).toEqual({
+    streamId: create.streamId,
+    cursor: deletion.version,
+  });
+  expect(await download()).toEqual({ changed: false, available: true });
+  expect(await repository.listReadyTaskSyncOperations(Date.now())).toEqual([]);
+});
+
+test('reconciles a losing local edit at the same server version already downloaded', async () => {
+  jest.useFakeTimers({ now: new Date(date) });
+  const repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  const api = openMockApi();
+  globalThis.fetch = jest.fn(api);
+  const remote = {
+    ...createTask('shared', 'Remote edit'),
+    updatedAt: '2026-12-07T12:03:00.000Z',
+  };
+  const original = await sendRemoteOperation(api, 'create', remote);
+  await download();
+
+  jest.setSystemTime(new Date('2026-12-07T12:01:00.000Z'));
+  await repository.saveTask({ ...remote, title: 'Queued local edit' });
+  expect(
+    (await repository.getTaskList()).tasks.find(task => task.id === remote.id),
+  ).toMatchObject({ title: 'Queued local edit', syncStatus: 'pending' });
+
+  await sync();
+  expect(
+    (await repository.getTaskList()).tasks.find(task => task.id === remote.id),
+  ).toMatchObject({
+    title: remote.title,
+    updatedAt: remote.updatedAt,
+    syncStatus: 'synced',
+  });
+  expect(await sendRemoteOperation(api, 'create', remote)).toEqual(original);
+});
+
+test('advances the feed past a queued edit without replacing it before upload', async () => {
+  jest.useFakeTimers({ now: new Date(date) });
+  const repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  const api = openMockApi();
+  globalThis.fetch = jest.fn(api);
+  const task = createTask('pending-download', 'Original title');
+  await sendRemoteOperation(api, 'create', task);
+  await download();
+
+  jest.setSystemTime(new Date('2026-12-07T12:01:00.000Z'));
+  await repository.saveTask({ ...task, title: 'Unsynced local edit' });
+  const remote = {
+    ...task,
+    title: 'Newer remote edit',
+    updatedAt: '2026-12-07T12:02:00.000Z',
+  };
+  const receipt = await sendRemoteOperation(
+    api,
+    'update',
+    remote,
+    'b'.repeat(32),
+  );
+  expect(await download()).toEqual({ changed: false, available: true });
+  expect((await repository.getTaskList()).tasks[0].title).toBe(
+    'Unsynced local edit',
+  );
+  expect((await repository.getTaskSyncCursor()).cursor).toBe(receipt.version);
+
+  await sync();
+  expect((await repository.getTaskList()).tasks[0].title).toBe(remote.title);
+});
+
+test('starts at the beginning when a new server has a different stream', async () => {
+  const repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  let api = openMockApi();
+  globalThis.fetch = jest.fn(api);
+  const localCopy = createTask('stream-task', 'First server');
+  const first = await sendRemoteOperation(api, 'create', localCopy);
+  await download();
+  api = openMockApi('replacement.db');
+  globalThis.fetch = jest.fn(api);
+  const fromReplacement = { ...localCopy, title: 'Replacement server' };
+  const replacement = await sendRemoteOperation(api, 'create', fromReplacement);
+  expect(replacement.streamId).not.toBe(first.streamId);
+  expect(replacement.version).toBe(first.version);
+  expect(await download()).toEqual({ changed: true, available: true });
+  expect((await repository.getTaskList()).tasks[0].title).toBe(
+    fromReplacement.title,
+  );
+});
+
+test('upgrades a version-three device database and a legacy server without losing tasks or operation IDs', async () => {
+  let repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  const local = createTask('old-device-task', 'Saved before upgrade');
+  await repository.createTask(local);
+  const [queued] = await repository.listReadyTaskSyncOperations(Date.now());
+  sqlite.exec(
+    'DROP TABLE task_sync_feed; DROP TABLE task_sync_versions; PRAGMA user_version = 3;',
+  );
+
+  const legacy = new DatabaseSync(join(directory, 'remote.db'));
+  legacy.exec(`
+    CREATE TABLE remote_tasks (task_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
+    CREATE TABLE applied_operations (operation_id TEXT PRIMARY KEY);
+  `);
+  const saved = createTask('old-server-task', 'Stored by the old server');
+  legacy
+    .prepare('INSERT INTO remote_tasks VALUES (?, ?)')
+    .run(saved.id, JSON.stringify(saved));
+  legacy
+    .prepare('INSERT INTO applied_operations VALUES (?)')
+    .run('a'.repeat(32));
+  legacy.close();
+
+  repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  const api = openMockApi();
+  globalThis.fetch = jest.fn(api);
+  expect(await repository.listReadyTaskSyncOperations(Date.now())).toEqual([
+    queued,
+  ]);
+  await download();
+  expect((await repository.getTaskList()).tasks.map(task => task.id)).toEqual([
+    saved.id,
+    local.id,
+  ]);
+  await sendRemoteOperation(api, 'create', {
+    ...saved,
+    title: 'Duplicate replay',
+  });
+  expect(remoteSnapshot(saved.id).title).toBe(saved.title);
 });

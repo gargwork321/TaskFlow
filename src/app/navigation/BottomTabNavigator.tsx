@@ -8,12 +8,23 @@ import {
   CalendarDays,
   ChartNoAxesColumn,
   Settings,
+  type LucideIcon,
 } from 'lucide-react-native';
 import { useAppTheme } from '../../shared/theme/useAppTheme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { APP_COLORS } from '../../shared/constants/appConstants';
 
 const Tab = createBottomTabNavigator();
+
+const tabIcon =
+  (Icon: LucideIcon) =>
+  ({ color, size }: { color: string; size: number }) =>
+    <Icon color={color} size={size} />;
+
+const tasksIcon = tabIcon(ListChecks);
+const calendarIcon = tabIcon(CalendarDays);
+const statsIcon = tabIcon(ChartNoAxesColumn);
+const settingsIcon = tabIcon(Settings);
 
 function TabNavigation() {
   const theme = useAppTheme();
@@ -42,36 +53,28 @@ function TabNavigation() {
         component={Tasks}
         options={{
           headerShown: false,
-          tabBarIcon: ({ color, size }) => (
-            <ListChecks color={color} size={size} />
-          ),
+          tabBarIcon: tasksIcon,
         }}
       />
       <Tab.Screen
         name="Calendar"
         component={Calender}
         options={{
-          tabBarIcon: ({ color, size }) => (
-            <CalendarDays color={color} size={size} />
-          ),
+          tabBarIcon: calendarIcon,
         }}
       />
       <Tab.Screen
         name="Stats"
         component={Stats}
         options={{
-          tabBarIcon: ({ color, size }) => (
-            <ChartNoAxesColumn color={color} size={size} />
-          ),
+          tabBarIcon: statsIcon,
         }}
       />
       <Tab.Screen
         name="Settings"
         component={Setting}
         options={{
-          tabBarIcon: ({ color, size }) => (
-            <Settings color={color} size={size} />
-          ),
+          tabBarIcon: settingsIcon,
         }}
       />
     </Tab.Navigator>

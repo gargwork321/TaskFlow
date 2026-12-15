@@ -22,24 +22,27 @@ export const createCreateTaskStyles = (colors: {
     header: {
       alignItems: 'center',
       flexDirection: 'row',
-      height: 56,
+      minHeight: 56,
       justifyContent: 'space-between',
       marginBottom: 24,
     },
     headerButton: {
       alignItems: 'center',
-      height: 44,
+      height: 48,
       justifyContent: 'center',
       width: 48,
     },
     headerTitle: {
       color: colors.text,
+      flexShrink: 1,
       fontSize: 20,
       fontWeight: '700',
+      textAlign: 'center',
     },
     saveButton: {
       alignItems: 'flex-end',
       justifyContent: 'center',
+      minHeight: 48,
       minWidth: 48,
     },
     saveText: {
@@ -82,8 +85,9 @@ export const createCreateTaskStyles = (colors: {
       borderRadius: 13,
       borderWidth: 1,
       flex: 1,
-      height: 50,
       justifyContent: 'center',
+      minHeight: 50,
+      paddingVertical: 4,
     },
     priorityText: {
       color: colors.text,
@@ -162,7 +166,8 @@ export const createCreateTaskStyles = (colors: {
       alignItems: 'center',
       borderRadius: 8,
       justifyContent: 'center',
-      minWidth: 42,
+      minHeight: 48,
+      minWidth: 48,
       paddingHorizontal: 10,
       paddingVertical: 8,
     },
@@ -188,6 +193,8 @@ export const createCreateTaskStyles = (colors: {
       borderBottomColor: 'transparent',
       borderBottomWidth: 2,
       flex: 1,
+      justifyContent: 'center',
+      minHeight: 48,
       paddingVertical: 9,
     },
     selectedClockTab: {
@@ -211,9 +218,9 @@ export const createCreateTaskStyles = (colors: {
     timeOption: {
       alignItems: 'center',
       borderRadius: 20,
-      height: 40,
       justifyContent: 'center',
-      width: '16.6667%',
+      minHeight: 48,
+      width: '25%',
     },
     selectedTimeOption: {
       backgroundColor: colors.primary,
@@ -238,7 +245,7 @@ export const createCreateTaskStyles = (colors: {
       alignItems: 'center',
       borderRadius: 10,
       justifyContent: 'center',
-      minHeight: 42,
+      minHeight: 48,
       minWidth: 84,
       paddingHorizontal: 12,
     },
@@ -273,14 +280,16 @@ export const createCreateTaskStyles = (colors: {
     monthButton: {
       alignItems: 'center',
       borderRadius: 20,
-      height: 38,
+      height: 48,
       justifyContent: 'center',
-      width: 38,
+      width: 48,
     },
     monthTitle: {
       color: colors.text,
+      flexShrink: 1,
       fontSize: 16,
       fontWeight: '700',
+      textAlign: 'center',
     },
     calendarGrid: {
       flexDirection: 'row',
@@ -298,8 +307,8 @@ export const createCreateTaskStyles = (colors: {
     dayCell: {
       alignItems: 'center',
       borderRadius: 20,
-      height: 40,
       justifyContent: 'center',
+      minHeight: 48,
       width: '14.2857%',
     },
     selectedDay: {
@@ -315,7 +324,9 @@ export const createCreateTaskStyles = (colors: {
     },
     todayButton: {
       alignSelf: 'flex-end',
+      justifyContent: 'center',
       marginTop: 5,
+      minHeight: 48,
       paddingHorizontal: 10,
       paddingVertical: 8,
     },

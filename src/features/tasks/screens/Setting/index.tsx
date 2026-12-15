@@ -1,4 +1,4 @@
-import { FlatList, Settings, Text, View } from "react-native"
+import { FlatList, Text, View } from "react-native"
 
 
 

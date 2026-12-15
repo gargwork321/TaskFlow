@@ -3,11 +3,14 @@ import { AppState, Platform } from 'react-native';
 import NetInfo, { type NetInfoState } from '@react-native-community/netinfo';
 import { getTaskList } from '../data/tasksRepository';
 import type { TaskListSnapshot } from '../data/tasksRepository';
-import { syncPendingTaskOperations } from './taskSyncService';
+import {
+  downloadTaskChanges,
+  syncPendingTaskOperations,
+} from './taskSyncService';
 
 const SYNC_INTERVAL_MS = 5_000;
-const mockHost = Platform.OS === 'android' ? '10.0.2.2' : '127.0.0.1';
-const mockEndpoint = `http://${mockHost}:3001/task-operations`;
+const syncHost = Platform.OS === 'android' ? '10.0.2.2' : '127.0.0.1';
+const syncBaseUrl = `http://${syncHost}:3001`;
 
 export type ConnectionStatus = 'unknown' | 'offline' | 'online';
 
@@ -55,7 +58,7 @@ export const useTaskSync = (
       activeRun = controller;
       try {
         await syncPendingTaskOperations(
-          mockEndpoint,
+          `${syncBaseUrl}/task-operations`,
           controller.signal,
           taskId => {
             needsSnapshot = true;
@@ -64,6 +67,11 @@ export const useTaskSync = (
             }
           },
         );
+        const downloaded = await downloadTaskChanges(
+          `${syncBaseUrl}/task-changes`,
+          controller.signal,
+        );
+        needsSnapshot ||= downloaded.changed;
         if (needsSnapshot && mounted) {
           const snapshot = await getTaskList();
           needsSnapshot = false;
@@ -71,8 +79,8 @@ export const useTaskSync = (
             onTaskListChanged(snapshot);
           }
         }
-        if (mounted) {
-          setSyncUnavailable(false);
+        if (mounted && !controller.signal.aborted) {
+          setSyncUnavailable(!downloaded.available);
         }
       } catch {
         needsSnapshot = true;
@@ -130,7 +138,7 @@ export const useTaskSync = (
       }
     });
 
-    // Poll for a restarted mock API only when the device is online.
+    // Poll for remote changes and server recovery while the device is online.
     const timer = canSync ? setInterval(sync, SYNC_INTERVAL_MS) : undefined;
     syncOnDemand.current = canSync ? sync : undefined;
     refreshConnection();

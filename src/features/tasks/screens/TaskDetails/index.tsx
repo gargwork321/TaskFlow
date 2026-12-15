@@ -17,6 +17,7 @@ import {
 } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { Task } from '../../domain/Task';
+import { useModalTitleFocus } from '../../../../shared/accessibility/useModalTitleFocus';
 import { useAppTheme } from '../../../../shared/theme/useAppTheme';
 import { createTaskDetailsStyles } from './styles';
 import {
@@ -90,6 +91,8 @@ const TaskDetails = ({
     ? APP_COLORS.danger
     : APP_COLORS.warning;
   const [optionModal, setOptionModal] = useState<OptionModalState | null>(null);
+  const { titleRef: optionsTitleRef, focusTitle: focusOptionsTitle } =
+    useModalTitleFocus();
 
   const chooseOption = (
     title: string,
@@ -131,10 +134,15 @@ const TaskDetails = ({
           >
             <ChevronLeft color={theme.colors.text} size={25} />
           </Pressable>
-          <Text style={styles.headerTitle}>Task Details</Text>
+          <Text accessibilityRole="header" style={styles.headerTitle}>
+            Task Details
+          </Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="More task options"
+            accessibilityState={{
+              expanded: optionModal?.title === 'Task options',
+            }}
             onPress={showMoreOptions}
             style={styles.headerButton}
           >
@@ -145,11 +153,7 @@ const TaskDetails = ({
         <View style={styles.taskSummary}>
           <Pressable
             accessibilityRole="checkbox"
-            accessibilityLabel={
-              task.isCompleted
-                ? 'Mark task as active'
-                : 'Mark task as completed'
-            }
+            accessibilityLabel="Task completed"
             accessibilityState={{ checked: task.isCompleted }}
             onPress={onToggleComplete}
             style={[
@@ -257,6 +261,8 @@ const TaskDetails = ({
 
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="Move to list"
+          accessibilityValue={{ text: task.list ?? 'No list' }}
           onPress={() =>
             chooseOption('Move task to', [...TASK_LISTS], onMoveTo)
           }
@@ -280,6 +286,8 @@ const TaskDetails = ({
 
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="Set reminder"
+          accessibilityValue={{ text: task.reminder ?? 'None' }}
           onPress={() =>
             chooseOption('Set reminder', [...TASK_REMINDERS], onSetReminder)
           }
@@ -346,20 +354,28 @@ const TaskDetails = ({
       <Modal
         animationType="fade"
         onRequestClose={() => setOptionModal(null)}
+        onShow={focusOptionsTitle}
         statusBarTranslucent
         transparent
         visible={optionModal !== null}
       >
         <View style={styles.optionModalOverlay}>
           <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Dismiss options"
+            accessible={false}
+            focusable={false}
+            importantForAccessibility="no"
             onPress={() => setOptionModal(null)}
             style={styles.optionModalBackdrop}
           />
           {optionModal && (
-            <View style={styles.optionModalCard}>
-              <Text style={styles.optionModalTitle}>{optionModal.title}</Text>
+            <View accessibilityViewIsModal style={styles.optionModalCard}>
+              <Text
+                ref={optionsTitleRef}
+                accessibilityRole="header"
+                style={styles.optionModalTitle}
+              >
+                {optionModal.title}
+              </Text>
               {optionModal.actions.map((action, index) => (
                 <View key={action.label}>
                   {index > 0 && <View style={styles.optionModalDivider} />}
@@ -382,6 +398,14 @@ const TaskDetails = ({
                   </Pressable>
                 </View>
               ))}
+              <View style={styles.optionModalDivider} />
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setOptionModal(null)}
+                style={styles.optionModalAction}
+              >
+                <Text style={styles.optionModalActionText}>Cancel</Text>
+              </Pressable>
             </View>
           )}
         </View>

@@ -15,8 +15,6 @@ import {
 } from 'react-native';
 import {
   ArrowDownUp,
-  ArrowLeft,
-  Bell,
   Check,
   EllipsisVertical,
   FileText,
@@ -26,6 +24,7 @@ import {
   Trash2,
 } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useModalTitleFocus } from '../../../../shared/accessibility/useModalTitleFocus';
 import { useAppTheme } from '../../../../shared/theme/useAppTheme';
 import { createTasksStyles } from './styles';
 import dummyTasks from '../../data/dummyTasks.json';
@@ -176,6 +175,8 @@ const TaskItem = ({
   onMenuPress: (position: MenuPosition) => void;
 }) => {
   const priorityColor = TASK_PRIORITY_COLORS[item.priority];
+  const priorityLabel = formatPriority(item.priority);
+  const dueDateLabel = item.dueDate ? formatDueDate(item.dueDate) : null;
   const moreButtonRef = useRef<React.ComponentRef<typeof Pressable>>(null);
   const { width: windowWidth } = Dimensions.get('window');
 
@@ -196,16 +197,25 @@ const TaskItem = ({
           accessibilityState={{ checked: item.isCompleted }}
           accessibilityLabel={item.title}
           onPress={onToggle}
-          style={[
-            styles.completionIndicator,
-            item.isCompleted && styles.completedIndicator,
-          ]}
+          style={styles.completionButton}
         >
-          {item.isCompleted && <Text style={styles.completionCheck}>✓</Text>}
+          <View
+            style={[
+              styles.completionIndicator,
+              item.isCompleted && styles.completedIndicator,
+            ]}
+          >
+            {item.isCompleted && <Text style={styles.completionCheck}>✓</Text>}
+          </View>
         </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`View details for ${item.title}`}
+          accessibilityValue={{
+            text: dueDateLabel
+              ? `${priorityLabel} priority, due ${dueDateLabel}`
+              : `${priorityLabel} priority`,
+          }}
           onPress={onOpenDetails}
           style={styles.taskContent}
         >
@@ -227,15 +237,13 @@ const TaskItem = ({
                 ]}
               />
               <Text style={[styles.priorityText, { color: priorityColor }]}>
-                {formatPriority(item.priority)}
+                {priorityLabel}
               </Text>
             </View>
-            {item.dueDate && (
+            {dueDateLabel && (
               <>
                 <Text style={styles.metadataSeparator}>·</Text>
-                <Text style={styles.taskMetadata}>
-                  {formatDueDate(item.dueDate)}
-                </Text>
+                <Text style={styles.taskMetadata}>{dueDateLabel}</Text>
               </>
             )}
           </View>
@@ -244,7 +252,6 @@ const TaskItem = ({
           accessibilityRole="button"
           accessibilityLabel={`More options for ${item.title}`}
           accessibilityState={{ expanded: menuOpen }}
-          hitSlop={10}
           onPress={measureMenuAnchor}
           ref={moreButtonRef}
           style={styles.moreButton}
@@ -268,6 +275,8 @@ const Tasks = () => {
     taskSortOptions[0],
   );
   const [showSortMenu, setShowSortMenu] = useState(false);
+  const { titleRef: sortTitleRef, focusTitle: focusSortTitle } =
+    useModalTitleFocus();
   const [taskList, setTaskList] = useState<TaskListSnapshot | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -286,6 +295,16 @@ const Tasks = () => {
   const updateTaskList = useCallback((snapshot: TaskListSnapshot) => {
     setTaskList(snapshot);
     setLoadError(false);
+    setDetailsTaskId(current =>
+      current && snapshot.tasks.some(task => task.id === current)
+        ? current
+        : null,
+    );
+    setOpenMenuTaskId(current =>
+      current && snapshot.tasks.some(task => task.id === current)
+        ? current
+        : null,
+    );
   }, []);
   const { connectionStatus, syncingTaskId, syncUnavailable, requestSync } =
     useTaskSync(taskList !== null, updateTaskList);
@@ -497,27 +516,17 @@ const Tasks = () => {
     );
   };
 
+  const closeTaskMenu = () => {
+    setOpenMenuTaskId(null);
+    setMenuPosition(null);
+  };
+
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={styles.container}>
       <View style={styles.header}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-          hitSlop={10}
-          style={styles.headerIcon}
-        >
-          <ArrowLeft color={styles.headerTitle.color} size={23} />
-        </Pressable>
-        <Text style={styles.headerTitle}>TaskFlow</Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Notifications"
-          hitSlop={10}
-          style={styles.notificationButton}
-        >
-          <Bell color={styles.headerTitle.color} size={23} />
-          <View style={styles.notificationDot} />
-        </Pressable>
+        <Text accessibilityRole="header" style={styles.headerTitle}>
+          TaskFlow
+        </Text>
       </View>
 
       <View style={styles.filters}>
@@ -749,18 +758,24 @@ const Tasks = () => {
       <Modal
         animationType="fade"
         onRequestClose={() => setShowSortMenu(false)}
+        onShow={focusSortTitle}
         transparent
         visible={showSortMenu}
       >
         <View style={styles.sortOverlay}>
           <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close sort options"
+            accessible={false}
+            focusable={false}
+            importantForAccessibility="no"
             onPress={() => setShowSortMenu(false)}
             style={styles.menuBackdrop}
           />
           <View accessibilityViewIsModal style={styles.sortMenu}>
-            <Text accessibilityRole="header" style={styles.sortMenuTitle}>
+            <Text
+              ref={sortTitleRef}
+              accessibilityRole="header"
+              style={styles.sortMenuTitle}
+            >
               Sort tasks
             </Text>
             {taskSortOptions.map(option => {
@@ -781,44 +796,49 @@ const Tasks = () => {
                 </Pressable>
               );
             })}
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setShowSortMenu(false)}
+              style={styles.sortMenuOption}
+            >
+              <Text style={styles.taskMenuText}>Cancel</Text>
+            </Pressable>
           </View>
         </View>
       </Modal>
       <Modal
         animationType="fade"
-        onRequestClose={() => {
-          setOpenMenuTaskId(null);
-          setMenuPosition(null);
-        }}
+        onRequestClose={closeTaskMenu}
         statusBarTranslucent
         transparent
         visible={menuTask !== null && menuPosition !== null}
       >
         <View style={styles.menuOverlay}>
           <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Dismiss task menu"
-            onPress={() => {
-              setOpenMenuTaskId(null);
-              setMenuPosition(null);
-            }}
+            accessible={false}
+            focusable={false}
+            importantForAccessibility="no"
+            onPress={closeTaskMenu}
             style={styles.menuBackdrop}
           />
           {menuTask && menuPosition && (
             <View
+              accessibilityViewIsModal
               style={[
                 styles.taskMenu,
                 {
                   right: menuPosition.right,
-                  top: Math.min(menuPosition.top, windowHeight - 150),
+                  top: Math.max(
+                    8,
+                    Math.min(menuPosition.top, windowHeight - 205),
+                  ),
                 },
               ]}
             >
               <Pressable
                 accessibilityRole="button"
                 onPress={() => {
-                  setOpenMenuTaskId(null);
-                  setMenuPosition(null);
+                  closeTaskMenu();
                   setDetailsTaskId(menuTask.id);
                 }}
                 style={styles.taskMenuItem}
@@ -830,8 +850,7 @@ const Tasks = () => {
               <Pressable
                 accessibilityRole="button"
                 onPress={() => {
-                  setOpenMenuTaskId(null);
-                  setMenuPosition(null);
+                  closeTaskMenu();
                   setReturnToDetailsAfterEdit(false);
                   setEditingTask(menuTask);
                 }}
@@ -848,6 +867,14 @@ const Tasks = () => {
               >
                 <Trash2 color={APP_COLORS.danger} size={17} />
                 <Text style={styles.deleteMenuText}>Delete</Text>
+              </Pressable>
+              <View style={styles.taskMenuDivider} />
+              <Pressable
+                accessibilityRole="button"
+                onPress={closeTaskMenu}
+                style={styles.taskMenuItem}
+              >
+                <Text style={styles.taskMenuText}>Cancel</Text>
               </Pressable>
             </View>
           )}

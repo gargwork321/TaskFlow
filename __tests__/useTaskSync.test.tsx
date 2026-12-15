@@ -5,7 +5,11 @@ import NetInfo, {
   type NetInfoState,
 } from '@react-native-community/netinfo';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { syncPendingTaskOperations } from '../src/features/tasks/sync/taskSyncService';
+import { getTaskList } from '../src/features/tasks/data/tasksRepository';
+import {
+  downloadTaskChanges,
+  syncPendingTaskOperations,
+} from '../src/features/tasks/sync/taskSyncService';
 import { useTaskSync } from '../src/features/tasks/sync/useTaskSync';
 
 jest.mock('../src/features/tasks/data/tasksRepository', () => ({
@@ -13,6 +17,7 @@ jest.mock('../src/features/tasks/data/tasksRepository', () => ({
 }));
 
 jest.mock('../src/features/tasks/sync/taskSyncService', () => ({
+  downloadTaskChanges: jest.fn(),
   syncPendingTaskOperations: jest.fn(),
 }));
 
@@ -54,6 +59,9 @@ beforeEach(async () => {
     return jest.fn();
   });
   jest.mocked(syncPendingTaskOperations).mockResolvedValue(false);
+  jest
+    .mocked(downloadTaskChanges)
+    .mockResolvedValue({ changed: false, available: true });
 
   await act(async () => {
     renderer = ReactTestRenderer.create(<SyncProbe />);
@@ -122,4 +130,21 @@ test('reports connectivity before the task database is ready', async () => {
 
   expect(connectionStatus).toBe('online');
   expect(syncPendingTaskOperations).not.toHaveBeenCalled();
+});
+
+test('refreshes the task list when a download changes it without any upload', async () => {
+  const downloadedList = {
+    tasks: [],
+    sync: { pending: 0, failed: 0, retrying: 0 },
+  };
+  jest
+    .mocked(downloadTaskChanges)
+    .mockResolvedValueOnce({ changed: true, available: true });
+  jest.mocked(getTaskList).mockResolvedValueOnce(downloadedList);
+
+  await act(async () => {
+    publishNetwork({ ...unverifiedConnection, isInternetReachable: true });
+  });
+
+  expect(onTaskListChanged).toHaveBeenCalledWith(downloadedList);
 });
