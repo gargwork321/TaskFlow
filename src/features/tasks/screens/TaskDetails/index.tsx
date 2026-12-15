@@ -30,9 +30,12 @@ import { APP_COLORS } from '../../../../shared/constants/appConstants';
 
 type TaskDetailsProps = {
   task: Task;
+  backLabel: string;
   isSyncing: boolean;
   onBack: () => void;
   onEdit: () => void;
+  onSchedule: (offset: number) => void;
+  onPickDate: () => void;
   onDelete: () => void;
   onDuplicate: () => void;
   onToggleComplete: () => void;
@@ -71,9 +74,12 @@ const formatDueDate = (value: string) =>
 
 const TaskDetails = ({
   task,
+  backLabel,
   isSyncing,
   onBack,
   onEdit,
+  onSchedule,
+  onPickDate,
   onDelete,
   onDuplicate,
   onToggleComplete,
@@ -128,7 +134,7 @@ const TaskDetails = ({
         <View style={styles.header}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Back to tasks"
+            accessibilityLabel={backLabel}
             onPress={onBack}
             style={styles.headerButton}
           >
@@ -256,6 +262,36 @@ const TaskDetails = ({
           <Text style={styles.detailRowText}>
             {task.isCompleted ? 'Mark as Active' : 'Mark as Completed'}
           </Text>
+          <ChevronRight color={theme.colors.secondaryText} size={20} />
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() =>
+            setOptionModal({
+              title: task.dueDate ? 'Reschedule' : 'Schedule',
+              actions: [
+                { label: 'Today', onPress: () => onSchedule(0) },
+                { label: 'Tomorrow', onPress: () => onSchedule(1) },
+                { label: 'Pick a date', onPress: onPickDate },
+              ],
+            })
+          }
+          style={styles.detailRow}
+        >
+          <CalendarDays
+            color={theme.colors.text}
+            size={22}
+            style={styles.detailRowIcon}
+          />
+          <Text style={styles.detailRowText}>
+            {task.dueDate ? 'Reschedule' : 'Schedule'}
+          </Text>
+          {task.recurrence && (
+            <Text style={styles.detailRowValue}>
+              {task.recurrence.frequency}
+            </Text>
+          )}
           <ChevronRight color={theme.colors.secondaryText} size={20} />
         </Pressable>
 

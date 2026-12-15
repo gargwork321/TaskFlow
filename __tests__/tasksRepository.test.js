@@ -653,7 +653,7 @@ test('upgrades a version-three device database and a legacy server without losin
   await repository.createTask(local);
   const [queued] = await repository.listReadyTaskSyncOperations(Date.now());
   sqlite.exec(
-    'DROP TABLE task_sync_feed; DROP TABLE task_sync_versions; PRAGMA user_version = 3;',
+    'DROP TABLE task_sync_feed; DROP TABLE task_sync_versions; ALTER TABLE tasks DROP COLUMN recurrence; PRAGMA user_version = 3;',
   );
 
   const legacy = new DatabaseSync(join(directory, 'remote.db'));
@@ -687,4 +687,56 @@ test('upgrades a version-three device database and a legacy server without losin
     title: 'Duplicate replay',
   });
   expect(remoteSnapshot(saved.id).title).toBe(saved.title);
+});
+
+test('advances a monthly task once per occurrence and syncs the next occurrence', async () => {
+  let repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  const due = new Date(2027, 0, 31, 10);
+  const task = {
+    ...createTask('monthly', 'Monthly review'),
+    dueDate: due.toISOString(),
+    reminder: 'At due time',
+    recurrence: {
+      frequency: 'Monthly',
+      seriesId: 'monthly',
+      occurrence: 0,
+      anchorDay: 31,
+    },
+  };
+  await repository.createTask(task);
+  await Promise.all([
+    repository.updateTaskFields(task.id, { isCompleted: true }),
+    repository.updateTaskFields(task.id, { isCompleted: true }),
+  ]);
+  repository = reopenRepository();
+  const { tasks } = await repository.initializeTasksDatabase([]);
+  const active = tasks.filter(item => !item.isCompleted);
+  expect(active).toEqual([
+    expect.objectContaining({
+      id: 'repeat-monthly-1',
+      dueDate: new Date(2027, 1, 28, 10).toISOString(),
+      reminder: task.reminder,
+      recurrence: { ...task.recurrence, occurrence: 1 },
+    }),
+  ]);
+  expect(tasks.find(item => item.id === task.id)).toMatchObject({
+    isCompleted: true,
+    dueDate: due.toISOString(),
+  });
+
+  globalThis.fetch = jest.fn(openMockApi());
+  await loadSyncService().syncPendingTaskOperations(
+    endpoint,
+    new AbortController().signal,
+    () => {},
+  );
+  expect(remoteSnapshot(active[0].id).recurrence).toEqual(active[0].recurrence);
+  await repository.updateTaskFields(active[0].id, { isCompleted: true });
+  expect((await repository.getTaskList()).tasks).toContainEqual(
+    expect.objectContaining({
+      id: 'repeat-monthly-2',
+      dueDate: new Date(2027, 2, 31, 10).toISOString(),
+    }),
+  );
 });

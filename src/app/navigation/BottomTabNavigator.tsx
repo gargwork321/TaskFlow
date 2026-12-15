@@ -1,7 +1,7 @@
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import Tasks from '../../features/tasks/screens/Tasks';
 import Setting from '../../features/tasks/screens/Setting';
-import Calender from '../../features/tasks/screens/Calender';
+import Calendar from '../../features/tasks/screens/Calendar';
 import Stats from '../../features/tasks/screens/Stats';
 import {
   ListChecks,
@@ -13,8 +13,9 @@ import {
 import { useAppTheme } from '../../shared/theme/useAppTheme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { APP_COLORS } from '../../shared/constants/appConstants';
+import type { MainTabRoutes } from './tabRoutes';
 
-const Tab = createBottomTabNavigator();
+const Tab = createBottomTabNavigator<MainTabRoutes>();
 
 const tabIcon =
   (Icon: LucideIcon) =>
@@ -58,8 +59,9 @@ function TabNavigation() {
       />
       <Tab.Screen
         name="Calendar"
-        component={Calender}
+        component={Calendar}
         options={{
+          headerShown: false,
           tabBarIcon: calendarIcon,
         }}
       />

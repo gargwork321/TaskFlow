@@ -32,6 +32,7 @@ function isTaskOperation(value) {
     return isTimestamp(payload.deletedAt);
   }
 
+  const recurrence = payload.recurrence;
   return (
     (operationType === 'create' || operationType === 'update') &&
     typeof payload.title === 'string' &&
@@ -40,6 +41,16 @@ function isTaskOperation(value) {
     typeof payload.isCompleted === 'boolean' &&
     isTimestamp(payload.createdAt) &&
     isTimestamp(payload.updatedAt) &&
+    (recurrence === undefined ||
+      (isObject(recurrence) &&
+        ['Daily', 'Weekly', 'Monthly'].includes(recurrence.frequency) &&
+        typeof recurrence.seriesId === 'string' &&
+        recurrence.seriesId.length > 0 &&
+        Number.isSafeInteger(recurrence.occurrence) &&
+        recurrence.occurrence >= 0 &&
+        Number.isInteger(recurrence.anchorDay) &&
+        recurrence.anchorDay >= 1 &&
+        recurrence.anchorDay <= 31)) &&
     ['description', 'dueDate', 'list', 'reminder'].every(
       field =>
         payload[field] === undefined || typeof payload[field] === 'string',

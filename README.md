@@ -43,8 +43,15 @@ The project emphasizes:
 - [x] Filter by one or more priorities
 - [x] Sort by creation date, due date, and priority
 - [x] Display helpful empty and no-results states
+- [x] Browse tasks by due date in the Calendar tab
 
 The task list shows newest tasks first by default. Due-date sorting shows the earliest deadlines first and puts tasks without a due date last. Priority sorting shows high-priority tasks first. Tasks with the same due date or priority appear newest first.
+
+Calendar uses the device's local dates. Month shows the selected day's agenda, and Week shows all tasks due that Sunday through Saturday. Filter the agenda and date markers by status, or add a task with the selected date prefilled. Task Details opens from either view and returns to the same agenda. Calendar updates as the app syncs and supports pull-to-refresh. Overdue lists unfinished tasks past their due time. No date lists unfinished tasks you can schedule from Task Details.
+
+Set Repeat in the task form to Daily, Weekly, or Monthly. Calendar previews later dates. Completing the current occurrence saves it in the task history and activates the next. Monthly repeats use the original day where possible and otherwise use the last day of the month.
+
+Choose a reminder in the task form or Task Details and allow notifications on the device. Reminders are scheduled locally for upcoming active tasks. Android delivery can be delayed by the system.
 
 ### Offline-first behavior
 
@@ -84,7 +91,7 @@ The intended core flow is:
 7. **Synchronization** — send pending changes to the remote API and display the outcome.
 8. **Error States** — show validation, storage, and network errors without losing local work.
 
-Onboarding, calendar, analytics, and settings screens are optional extensions and are not required for the first MVP unless they are explicitly implemented.
+Onboarding, analytics, and settings screens are optional extensions.
 
 ## Technology stack
 
@@ -157,6 +164,7 @@ This policy uses device clocks and whole-task snapshots. Clock skew can affect w
 - Version 1 upgrades queue existing live tasks as creates and existing tombstones as deletes. Untouched demo tasks stay outside the queue and retain their sample status labels.
 - Version 3 adds a persisted next-attempt timestamp to the queue. Existing pending operations are eligible immediately after the upgrade.
 - Version 4 adds the change-feed cursor and the last applied version for each remote task. A new server database has a different stream ID, so the app reads its feed from the beginning and keeps existing tasks that have no matching remote change.
+- Version 5 adds optional recurrence metadata. Completing an occurrence saves its successor and sync operations in the same transaction.
 
 The Tasks screen shows pending uploads, retries, and failures alongside device connectivity. A device can confirm internet reachability while the sync API is offline.
 
@@ -178,6 +186,7 @@ The Tasks screen shows pending uploads, retries, and failures alongside device c
 | `deletedAt` | Optional deletion tombstone timestamp |
 | `list` | Optional task list |
 | `reminder` | Optional reminder choice |
+| `recurrence` | Optional repeat frequency and current occurrence |
 
 ### Pending sync operation
 
@@ -290,8 +299,7 @@ Potential improvements after the MVP:
 - [x] A persistent sync API with versioning, safe retries, and remote downloads
 - [ ] More robust multi-device conflict resolution
 - [ ] Background synchronization
-- [ ] Notifications and recurring tasks
-- [ ] Calendar integration
+- [x] Local task reminders and recurring tasks
 - [ ] Crash reporting and performance monitoring
 - [x] CI workflow for linting, TypeScript, and tests
 - [ ] Release builds and store deployment

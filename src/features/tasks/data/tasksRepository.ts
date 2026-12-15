@@ -1,3 +1,4 @@
+import { isTaskRecurrence, recurrenceDate } from '../domain/taskRecurrence';
 import { open } from '@op-engineering/op-sqlite';
 import type { DB, Scalar, Transaction } from '@op-engineering/op-sqlite';
 import type {
@@ -24,7 +25,7 @@ import {
 import type { TaskSyncFailure, TaskSyncSummary } from './taskSyncQueue';
 
 const DATABASE_NAME = 'taskflow.db';
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const syncStatusAfterEdit = `CASE WHEN EXISTS (
   SELECT 1 FROM task_sync_operations WHERE task_id = tasks.id AND status = 'failed'
@@ -51,6 +52,7 @@ const taskFromRow = (row: Record<string, Scalar>): Task => {
     sync_status: syncStatus,
     task_list: list,
     reminder,
+    recurrence: recurrenceJson,
     deleted_at: deletedAt,
   } = row;
 
@@ -75,6 +77,12 @@ const taskFromRow = (row: Record<string, Scalar>): Task => {
     );
   }
 
+  const recurrence: unknown =
+    typeof recurrenceJson === 'string' ? JSON.parse(recurrenceJson) : undefined;
+  if (recurrence !== undefined && !isTaskRecurrence(recurrence)) {
+    throw new Error(`Invalid recurrence for task ${id}.`);
+  }
+
   return {
     id,
     title,
@@ -87,6 +95,7 @@ const taskFromRow = (row: Record<string, Scalar>): Task => {
     ...(dueDate !== null && { dueDate }),
     ...(list !== null && { list }),
     ...(reminder !== null && { reminder }),
+    ...(recurrence !== undefined && { recurrence }),
     ...(deletedAt !== null && { deletedAt }),
   };
 };
@@ -104,12 +113,13 @@ const taskValues = (task: Task): Scalar[] => [
   task.list ?? null,
   task.reminder ?? null,
   task.deletedAt ?? null,
+  task.recurrence ? JSON.stringify(task.recurrence) : null,
 ];
 
 const insertTaskSql = `INSERT INTO tasks (
       id, title, description, priority, is_completed, due_date, created_at,
-      updated_at, sync_status, task_list, reminder, deleted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      updated_at, sync_status, task_list, reminder, deleted_at, recurrence
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 const insertTask = async (transaction: Transaction, task: Task) => {
   await transaction.execute(insertTaskSql, taskValues(task));
@@ -119,7 +129,7 @@ const updateTaskAndEnqueue = async (transaction: Transaction, task: Task) => {
   const result = await transaction.execute(
     `UPDATE tasks SET
       title = ?, description = ?, priority = ?, is_completed = ?, due_date = ?,
-      updated_at = ?, sync_status = ${syncStatusAfterEdit}, task_list = ?, reminder = ?
+      updated_at = ?, sync_status = ${syncStatusAfterEdit}, task_list = ?, reminder = ?, recurrence = ?
     WHERE id = ? AND deleted_at IS NULL
     RETURNING *`,
     [
@@ -131,6 +141,7 @@ const updateTaskAndEnqueue = async (transaction: Transaction, task: Task) => {
       new Date().toISOString(),
       task.list ?? null,
       task.reminder ?? null,
+      task.recurrence ? JSON.stringify(task.recurrence) : null,
       task.id,
     ],
   );
@@ -256,13 +267,18 @@ const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
         if (version < 2) {
           await createTaskSyncQueue(transaction);
         }
+        await transaction.execute(
+          'ALTER TABLE tasks ADD COLUMN recurrence TEXT',
+        );
         if (version === 1) {
           await backfillSyncQueue(transaction, seedTasks);
         }
         if (version < 3) {
           await addTaskSyncRetrySchedule(transaction);
         }
-        await createTaskSyncFeed(transaction);
+        if (version < 4) {
+          await createTaskSyncFeed(transaction);
+        }
         await transaction.execute(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       });
     }
@@ -407,7 +423,8 @@ const applySyncSnapshot = async (
      ON CONFLICT(id) DO UPDATE SET title = excluded.title, description = excluded.description,
        priority = excluded.priority, is_completed = excluded.is_completed, due_date = excluded.due_date,
        created_at = excluded.created_at, updated_at = excluded.updated_at, sync_status = excluded.sync_status,
-       task_list = excluded.task_list, reminder = excluded.reminder, deleted_at = excluded.deleted_at`,
+       task_list = excluded.task_list, reminder = excluded.reminder,
+       deleted_at = excluded.deleted_at, recurrence = excluded.recurrence`,
     taskValues({ ...snapshot, syncStatus: 'synced' }),
   );
   return true;
@@ -526,11 +543,46 @@ export const updateTaskFields = async (
     }
 
     const task = taskFromRow(row);
-    await updateTaskAndEnqueue(transaction, {
-      ...task,
-      ...updates,
-      id: task.id,
-    });
+    const updated = { ...task, ...updates, id: task.id };
+    const due = new Date(task.dueDate ?? '');
+    if (
+      updates.isCompleted === true &&
+      !task.isCompleted &&
+      task.recurrence &&
+      !Number.isNaN(due.getTime())
+    ) {
+      const recurrence = {
+        ...task.recurrence,
+        occurrence: task.recurrence.occurrence + 1,
+      };
+      const now = new Date().toISOString();
+      const next: Task = {
+        ...updated,
+        id: `repeat-${recurrence.seriesId}-${recurrence.occurrence}`,
+        isCompleted: false,
+        dueDate: recurrenceDate(due, recurrence, 1).toISOString(),
+        createdAt: now,
+        updatedAt: now,
+        syncStatus: 'pending',
+        recurrence,
+      };
+      await updateTaskAndEnqueue(transaction, {
+        ...updated,
+        recurrence: undefined,
+      });
+      const inserted = await transaction.execute(
+        `${insertTaskSql} ON CONFLICT(id) DO NOTHING`,
+        taskValues(next),
+      );
+      if (inserted.rowsAffected === 1) {
+        await enqueueTaskSyncOperation(transaction, {
+          operationType: 'create',
+          payload: next,
+        });
+      }
+    } else {
+      await updateTaskAndEnqueue(transaction, updated);
+    }
   });
 };
 
