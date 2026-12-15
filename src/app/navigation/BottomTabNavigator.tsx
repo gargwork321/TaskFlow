@@ -69,6 +69,7 @@ function TabNavigation() {
         name="Stats"
         component={Stats}
         options={{
+          headerShown: false,
           tabBarIcon: statsIcon,
         }}
       />

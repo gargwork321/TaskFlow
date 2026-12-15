@@ -25,7 +25,7 @@ import {
 import type { TaskSyncFailure, TaskSyncSummary } from './taskSyncQueue';
 
 const DATABASE_NAME = 'taskflow.db';
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const syncStatusAfterEdit = `CASE WHEN EXISTS (
   SELECT 1 FROM task_sync_operations WHERE task_id = tasks.id AND status = 'failed'
@@ -46,6 +46,7 @@ const taskFromRow = (row: Record<string, Scalar>): Task => {
     description,
     priority,
     is_completed: isCompleted,
+    completed_at: completedAt,
     due_date: dueDate,
     created_at: createdAt,
     updated_at: updatedAt,
@@ -62,6 +63,7 @@ const taskFromRow = (row: Record<string, Scalar>): Task => {
     typeof priority !== 'string' ||
     !isTaskPriority(priority) ||
     (isCompleted !== 0 && isCompleted !== 1) ||
+    (completedAt !== null && typeof completedAt !== 'string') ||
     typeof createdAt !== 'string' ||
     typeof updatedAt !== 'string' ||
     typeof syncStatus !== 'string' ||
@@ -88,6 +90,7 @@ const taskFromRow = (row: Record<string, Scalar>): Task => {
     title,
     priority,
     isCompleted: isCompleted === 1,
+    ...(isCompleted === 1 && completedAt !== null && { completedAt }),
     createdAt,
     updatedAt,
     syncStatus,
@@ -114,21 +117,25 @@ const taskValues = (task: Task): Scalar[] => [
   task.reminder ?? null,
   task.deletedAt ?? null,
   task.recurrence ? JSON.stringify(task.recurrence) : null,
+  task.isCompleted ? task.completedAt ?? null : null,
 ];
 
 const insertTaskSql = `INSERT INTO tasks (
       id, title, description, priority, is_completed, due_date, created_at,
-      updated_at, sync_status, task_list, reminder, deleted_at, recurrence
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      updated_at, sync_status, task_list, reminder, deleted_at, recurrence, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 const insertTask = async (transaction: Transaction, task: Task) => {
   await transaction.execute(insertTaskSql, taskValues(task));
 };
 
 const updateTaskAndEnqueue = async (transaction: Transaction, task: Task) => {
+  const now = new Date().toISOString();
+  const isCompleted = Number(task.isCompleted);
   const result = await transaction.execute(
     `UPDATE tasks SET
       title = ?, description = ?, priority = ?, is_completed = ?, due_date = ?,
+      completed_at = CASE WHEN ? = 0 THEN NULL WHEN is_completed = 0 THEN ? ELSE completed_at END,
       updated_at = ?, sync_status = ${syncStatusAfterEdit}, task_list = ?, reminder = ?, recurrence = ?
     WHERE id = ? AND deleted_at IS NULL
     RETURNING *`,
@@ -136,9 +143,11 @@ const updateTaskAndEnqueue = async (transaction: Transaction, task: Task) => {
       task.title,
       task.description ?? null,
       task.priority,
-      task.isCompleted ? 1 : 0,
+      isCompleted,
       task.dueDate ?? null,
-      new Date().toISOString(),
+      isCompleted,
+      now,
+      now,
       task.list ?? null,
       task.reminder ?? null,
       task.recurrence ? JSON.stringify(task.recurrence) : null,
@@ -267,8 +276,13 @@ const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
         if (version < 2) {
           await createTaskSyncQueue(transaction);
         }
+        if (version < 5) {
+          await transaction.execute(
+            'ALTER TABLE tasks ADD COLUMN recurrence TEXT',
+          );
+        }
         await transaction.execute(
-          'ALTER TABLE tasks ADD COLUMN recurrence TEXT',
+          'ALTER TABLE tasks ADD COLUMN completed_at TEXT',
         );
         if (version === 1) {
           await backfillSyncQueue(transaction, seedTasks);
@@ -424,7 +438,8 @@ const applySyncSnapshot = async (
        priority = excluded.priority, is_completed = excluded.is_completed, due_date = excluded.due_date,
        created_at = excluded.created_at, updated_at = excluded.updated_at, sync_status = excluded.sync_status,
        task_list = excluded.task_list, reminder = excluded.reminder,
-       deleted_at = excluded.deleted_at, recurrence = excluded.recurrence`,
+       deleted_at = excluded.deleted_at, recurrence = excluded.recurrence,
+       completed_at = excluded.completed_at`,
     taskValues({ ...snapshot, syncStatus: 'synced' }),
   );
   return true;
@@ -511,7 +526,13 @@ export const retryFailedTaskSync = async (): Promise<void> =>
 export const createTask = async (task: Task): Promise<void> => {
   const database = await requireDatabase();
   await database.transaction(async transaction => {
-    const createdTask: Task = { ...task, syncStatus: 'pending' };
+    const createdTask: Task = {
+      ...task,
+      completedAt: task.isCompleted
+        ? task.completedAt ?? new Date().toISOString()
+        : undefined,
+      syncStatus: 'pending',
+    };
     await insertTask(transaction, createdTask);
     await enqueueTaskSyncOperation(transaction, {
       operationType: 'create',
@@ -560,6 +581,7 @@ export const updateTaskFields = async (
         ...updated,
         id: `repeat-${recurrence.seriesId}-${recurrence.occurrence}`,
         isCompleted: false,
+        completedAt: undefined,
         dueDate: recurrenceDate(due, recurrence, 1).toISOString(),
         createdAt: now,
         updatedAt: now,

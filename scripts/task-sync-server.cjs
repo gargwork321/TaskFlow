@@ -39,6 +39,8 @@ function isTaskOperation(value) {
     payload.title.trim().length > 0 &&
     ['low', 'medium', 'high'].includes(payload.priority) &&
     typeof payload.isCompleted === 'boolean' &&
+    (payload.completedAt === undefined ||
+      (payload.isCompleted && isTimestamp(payload.completedAt))) &&
     isTimestamp(payload.createdAt) &&
     isTimestamp(payload.updatedAt) &&
     (recurrence === undefined ||

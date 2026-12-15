@@ -57,6 +57,7 @@ const readSyncSnapshot = (
     description,
     priority,
     isCompleted,
+    completedAt,
     dueDate,
     createdAt,
     updatedAt,
@@ -75,6 +76,8 @@ const readSyncSnapshot = (
     !title.trim() ||
     (priority !== 'low' && priority !== 'medium' && priority !== 'high') ||
     typeof isCompleted !== 'boolean' ||
+    (completedAt !== undefined &&
+      (!isCompleted || !isTimestamp(completedAt))) ||
     !isTimestamp(createdAt) ||
     !isTimestamp(updatedAt) ||
     !isOptionalText(description) ||
@@ -91,6 +94,7 @@ const readSyncSnapshot = (
     description,
     priority,
     isCompleted,
+    completedAt,
     dueDate,
     createdAt,
     updatedAt,
