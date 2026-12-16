@@ -19,11 +19,13 @@ import App from '../App';
 import {
   createTask,
   deleteTask,
+  generateTaskId,
   getAppPreferences,
   getTaskList,
   initializeTasksDatabase,
   retryFailedTaskSync,
   saveAppPreferences,
+  saveTask,
   updateTaskFields,
 } from '../src/features/tasks/data/tasksRepository';
 import {
@@ -44,6 +46,8 @@ jest.mock('../src/features/tasks/data/tasksRepository', () => ({
   retryFailedTaskSync: jest.fn(),
   getTaskList: jest.fn(),
   createTask: jest.fn(),
+  generateTaskId: jest.fn(),
+  saveTask: jest.fn(),
   deleteTask: jest.fn(),
   updateTaskFields: jest.fn(),
 }));
@@ -152,6 +156,10 @@ const visibleTaskIds = () =>
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  let nextTaskId = 0;
+  jest
+    .mocked(generateTaskId)
+    .mockImplementation(async () => `generated-${++nextTaskId}`);
   savedPreferences = defaultPreferences;
   jest
     .mocked(getAppPreferences)
@@ -956,7 +964,7 @@ test('Settings displays permission and sync state and opens the existing control
   expect(retryFailedTaskSync).toHaveBeenCalledTimes(1);
 });
 
-const chooseSettingsOption = async (label: string, value: string) => {
+const chooseDropdownOption = async (label: string, value: string) => {
   const control = renderer.root.findAll(
     node =>
       node.props.accessibilityLabel === label &&
@@ -974,9 +982,9 @@ test('Settings persists appearance and applies task defaults to both creation sc
     'light-content',
   );
 
-  await chooseSettingsOption('Default priority', 'high');
-  await chooseSettingsOption('Default list', 'Work');
-  await chooseSettingsOption('Default reminder', '15 minutes before');
+  await chooseDropdownOption('Default priority', 'high');
+  await chooseDropdownOption('Default list', 'Work');
+  await chooseDropdownOption('Default reminder', '15 minutes before');
 
   await act(async () => renderer.unmount());
   await act(async () => {
@@ -1035,10 +1043,10 @@ test('Settings pauses and restores local reminders without editing tasks', async
 
 test('Settings applies startup, sorting, and Calendar preferences across restart', async () => {
   await press('Settings');
-  await chooseSettingsOption('Start tab', 'Calendar');
-  await chooseSettingsOption('Default task sort', 'priority');
-  await chooseSettingsOption('Default Calendar view', 'Week');
-  await chooseSettingsOption('Week starts on', 'Monday');
+  await chooseDropdownOption('Start tab', 'Calendar');
+  await chooseDropdownOption('Default task sort', 'priority');
+  await chooseDropdownOption('Default Calendar view', 'Week');
+  await chooseDropdownOption('Week starts on', 'Monday');
 
   await press('Tasks');
   expect(visibleTaskIds()).toEqual([
@@ -1082,7 +1090,7 @@ test('Settings applies startup, sorting, and Calendar preferences across restart
 test('Settings confirms a preference reset and leaves saved tasks alone', async () => {
   await press('Settings');
   await press('Dark', 'radio');
-  await chooseSettingsOption('Week starts on', 'Monday');
+  await chooseDropdownOption('Week starts on', 'Monday');
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
   jest.mocked(saveAppPreferences).mockClear();
 
@@ -1101,4 +1109,108 @@ test('Settings confirms a preference reset and leaves saved tasks alone', async 
   expect(createTask).not.toHaveBeenCalled();
   expect(updateTaskFields).not.toHaveBeenCalled();
   expect(deleteTask).not.toHaveBeenCalled();
+});
+
+test('Tasks combines list and due-date filters with search and completion status', async () => {
+  const today = new Date();
+  const yesterday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1,
+    9,
+  );
+  const todayDue = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate(),
+    12,
+  );
+  tasks = [
+    { ...activeTask, list: 'Work', dueDate: yesterday.toISOString() },
+    { ...completedTask, list: 'Work', dueDate: todayDue.toISOString() },
+    lowPriorityTask,
+  ];
+  await act(async () => {
+    await getTaskListView().props.refreshControl.props.onRefresh();
+  });
+
+  await chooseDropdownOption('Filter by list', 'list:Work');
+  await chooseDropdownOption('Filter by due date', 'overdue');
+  expect(visibleTaskIds()).toEqual([activeTask.id]);
+
+  await press('Completed');
+  expect(shows('No matching tasks')).toBe(true);
+  await chooseDropdownOption('Filter by due date', 'today');
+  expect(visibleTaskIds()).toEqual([completedTask.id]);
+
+  await press('All');
+  await chooseDropdownOption('Filter by list', 'none');
+  await chooseDropdownOption('Filter by due date', 'none');
+  await typeText('Search tasks', 'blanket');
+  expect(visibleTaskIds()).toEqual([lowPriorityTask.id]);
+  await press('Completed');
+  await press('Clear filters');
+  expect(visibleTaskIds()).toHaveLength(3);
+});
+
+test('editing a task can clear its due time, reminder, and repeat together', async () => {
+  tasks = [
+    {
+      ...activeTask,
+      reminder: '15 minutes before',
+      recurrence: {
+        frequency: 'Daily',
+        seriesId: activeTask.id,
+        occurrence: 0,
+        anchorDay: 10,
+      },
+    },
+  ];
+  jest.mocked(saveTask).mockImplementation(async task => {
+    tasks = tasks.map(item => (item.id === task.id ? task : item));
+  });
+  await act(async () => {
+    await getTaskListView().props.refreshControl.props.onRefresh();
+  });
+  await press(`View details for ${activeTask.title}`);
+  await press('Edit');
+  await press('Clear due date');
+  await press('Update');
+  expect(saveTask).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: activeTask.id,
+      dueDate: undefined,
+      reminder: 'None',
+      recurrence: undefined,
+    }),
+  );
+  expect(generateTaskId).not.toHaveBeenCalled();
+  await press('Back to tasks');
+  await chooseDropdownOption('Filter by due date', 'none');
+  expect(visibleTaskIds()).toEqual([activeTask.id]);
+});
+
+test('new tasks and duplicated tasks use IDs from the repository', async () => {
+  jest.mocked(createTask).mockImplementation(async task => {
+    tasks = [task, ...tasks];
+  });
+
+  await press('Add task');
+  await typeText('Task title', 'Fresh task');
+  await press('Save');
+  expect(createTask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      id: 'generated-1',
+      title: 'Fresh task',
+    }),
+  );
+
+  await press('View details for Fresh task');
+  await press('Duplicate');
+  expect(createTask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      id: 'generated-2',
+      title: 'Fresh task (copy)',
+    }),
+  );
 });

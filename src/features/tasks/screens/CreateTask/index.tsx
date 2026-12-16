@@ -40,11 +40,12 @@ import {
   type TaskRecurrence,
 } from '../../domain/taskRecurrence';
 import { useAppPreferences } from '../../data/AppPreferencesProvider';
+import { generateTaskId } from '../../data/tasksRepository';
 import { askForTaskReminderPermission } from '../../reminders/taskReminders';
 
 type CreateTaskProps = {
   onCancel: () => void;
-  onSave: (task: Task) => void;
+  onSave: (task: Task) => void | Promise<void>;
   initialTask?: Task;
   defaultDueDate?: Date;
   pickingDueDate?: boolean;
@@ -181,8 +182,22 @@ const CreateTask = ({
   const reminder =
     reminderOverride ?? (dueDate ? preferences.defaultReminder : 'None');
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+
+  const clearDueDate = () => {
+    setDueDate('');
+    setDueTime('');
+    setReminder('None');
+    setRepeat('Never');
+    setShowCalendar(false);
+    setError('');
+  };
 
   const saveTask = async () => {
+    if (savingRef.current) {
+      return;
+    }
     const normalizedTitle = title.trim();
     if (!normalizedTitle) {
       setError('Please enter a task title.');
@@ -210,53 +225,64 @@ const CreateTask = ({
       return;
     }
 
-    const now = new Date().toISOString();
-    const id = initialTask?.id ?? `task-${Date.now()}`;
-    const dueDateTime = dueDate
-      ? (() => {
-          const [year, month, day] = dueDate.split('-').map(Number);
-          const [hours, minutes] = dueTime
-            ? dueTime.split(':').map(Number)
-            : [12, 0];
-          return new Date(year, month - 1, day, hours, minutes).toISOString();
-        })()
-      : undefined;
-    let recurrence: TaskRecurrence | undefined;
-    if (repeat !== 'Never' && dueDateTime) {
-      const previous = initialTask?.recurrence;
-      const sameDate = initialDueDate && formatDate(initialDueDate) === dueDate;
-      recurrence = {
-        frequency: repeat,
-        seriesId: previous?.seriesId ?? id,
-        occurrence: previous?.occurrence ?? 0,
-        anchorDay:
-          sameDate && previous
-            ? previous.anchorDay
-            : new Date(dueDateTime).getDate(),
-      };
+    savingRef.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      const now = new Date().toISOString();
+      const id = initialTask?.id ?? (await generateTaskId());
+      const dueDateTime = dueDate
+        ? (() => {
+            const [year, month, day] = dueDate.split('-').map(Number);
+            const [hours, minutes] = dueTime
+              ? dueTime.split(':').map(Number)
+              : [12, 0];
+            return new Date(year, month - 1, day, hours, minutes).toISOString();
+          })()
+        : undefined;
+      let recurrence: TaskRecurrence | undefined;
+      if (repeat !== 'Never' && dueDateTime) {
+        const previous = initialTask?.recurrence;
+        const sameDate =
+          initialDueDate && formatDate(initialDueDate) === dueDate;
+        recurrence = {
+          frequency: repeat,
+          seriesId: previous?.seriesId ?? id,
+          occurrence: previous?.occurrence ?? 0,
+          anchorDay:
+            sameDate && previous
+              ? previous.anchorDay
+              : new Date(dueDateTime).getDate(),
+        };
+      }
+      if (
+        preferences.remindersEnabled &&
+        reminder !== 'None' &&
+        reminder !== initialTask?.reminder
+      ) {
+        await askForTaskReminderPermission();
+      }
+      await onSave({
+        ...initialTask,
+        id,
+        title: normalizedTitle,
+        description: description.trim() || undefined,
+        priority,
+        isCompleted: initialTask?.isCompleted ?? false,
+        dueDate: dueDateTime,
+        createdAt: initialTask?.createdAt ?? now,
+        updatedAt: now,
+        syncStatus: initialTask?.syncStatus ?? 'pending',
+        list: taskList || undefined,
+        reminder,
+        recurrence,
+      });
+    } catch {
+      setError('Could not save the task. Try again.');
+    } finally {
+      setSaving(false);
+      savingRef.current = false;
     }
-    if (
-      preferences.remindersEnabled &&
-      reminder !== 'None' &&
-      reminder !== initialTask?.reminder
-    ) {
-      await askForTaskReminderPermission();
-    }
-    onSave({
-      ...initialTask,
-      id,
-      title: normalizedTitle,
-      description: description.trim() || undefined,
-      priority,
-      isCompleted: initialTask?.isCompleted ?? false,
-      dueDate: dueDateTime,
-      createdAt: initialTask?.createdAt ?? now,
-      updatedAt: now,
-      syncStatus: initialTask?.syncStatus ?? 'pending',
-      list: taskList || undefined,
-      reminder,
-      recurrence,
-    });
   };
 
   const { weekdays, weekdayIndex } = getCalendarWeek(preferences.weekStartsOn);
@@ -369,6 +395,8 @@ const CreateTask = ({
             </Text>
             <Pressable
               accessibilityRole="button"
+              accessibilityState={{ disabled: saving, busy: saving }}
+              disabled={saving}
               onPress={saveTask}
               style={styles.saveButton}
             >
@@ -465,7 +493,19 @@ const CreateTask = ({
           </View>
 
           <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Due Date (optional)</Text>
+            <View style={styles.dueDateHeader}>
+              <Text style={styles.label}>Due Date (optional)</Text>
+              {!!dueDate && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityHint="Also clears the due time, reminder, and repeat"
+                  onPress={clearDueDate}
+                  style={styles.clearDueDateButton}
+                >
+                  <Text style={styles.todayText}>Clear due date</Text>
+                </Pressable>
+              )}
+            </View>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={

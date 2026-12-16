@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Modal } from 'react-native';
 import {
   createTask,
+  generateTaskId,
   saveTask,
   updateTaskFields,
 } from '../../data/tasksRepository';
@@ -54,7 +55,7 @@ export const TaskDetailsContent = ({
   const duplicate = async () => {
     const now = new Date().toISOString();
     try {
-      const id = `task-${Date.now()}`;
+      const id = await generateTaskId();
       await createTask({
         ...task,
         id,

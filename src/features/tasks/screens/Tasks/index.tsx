@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import {
   ActivityIndicator,
@@ -15,6 +15,7 @@ import {
 import {
   ArrowDownUp,
   Check,
+  ChevronDown,
   EllipsisVertical,
   FileText,
   Pencil,
@@ -22,6 +23,8 @@ import {
   Search,
   Trash2,
 } from 'lucide-react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import { Dropdown } from 'react-native-element-dropdown';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useModalTitleFocus } from '../../../../shared/accessibility/useModalTitleFocus';
 import { useAppTheme } from '../../../../shared/theme/useAppTheme';
@@ -35,6 +38,7 @@ import { confirmDeleteTask, reportDatabaseError } from '../taskActions';
 import { APP_COLORS } from '../../../../shared/constants/appConstants';
 import {
   TASK_FILTERS,
+  TASK_LISTS,
   TASK_PRIORITIES,
   TASK_PRIORITY_COLORS,
   TASK_SORT_OPTIONS,
@@ -54,6 +58,22 @@ type MenuPosition = { top: number; right: number };
 
 const emptyTaskList: Task[] = [];
 const priorityFilterOptions = [null, ...TASK_PRIORITIES] as const;
+const dueDateChoices = [
+  { value: 'all', label: 'Any due date' },
+  { value: 'overdue', label: 'Overdue' },
+  { value: 'today', label: 'Due today' },
+  { value: 'scheduled', label: 'Has a due date' },
+  { value: 'none', label: 'No due date' },
+] as const;
+
+type DueDateFilter = (typeof dueDateChoices)[number]['value'];
+const dueDateOptions = [...dueDateChoices];
+
+const listKey = (list?: string) => {
+  const name = list?.trim();
+  return name ? `list:${name}` : 'none';
+};
+
 const getSortTimestamp = (date: string | undefined, fallback: number) => {
   const timestamp = Date.parse(date ?? '');
   return Number.isNaN(timestamp) ? fallback : timestamp;
@@ -244,6 +264,9 @@ const Tasks = () => {
     [],
   );
   const [searchText, setSearchText] = useState('');
+  const [listFilter, setListFilter] = useState('all');
+  const [dueDateFilter, setDueDateFilter] = useState<DueDateFilter>('all');
+  const [now, setNow] = useState(Date.now);
   const {
     preferences: { defaultTaskSort },
   } = useAppPreferences();
@@ -285,6 +308,35 @@ const Tasks = () => {
     }
   }, [taskList, detailsTask, menuTask]);
 
+  useFocusEffect(
+    useCallback(() => {
+      if (dueDateFilter !== 'overdue' && dueDateFilter !== 'today') {
+        return;
+      }
+      setNow(Date.now());
+      const timer = setInterval(() => setNow(Date.now()), 60_000);
+      return () => clearInterval(timer);
+    }, [dueDateFilter]),
+  );
+
+  const listOptions = useMemo(() => {
+    const names = new Set<string>(TASK_LISTS);
+    for (const task of tasks) {
+      const name = task.list?.trim();
+      if (name) {
+        names.add(name);
+      }
+    }
+    if (listFilter.startsWith('list:')) {
+      names.add(listFilter.slice(5));
+    }
+    return [
+      { value: 'all', label: 'All lists' },
+      { value: 'none', label: 'No list' },
+      ...[...names].map(label => ({ value: listKey(label), label })),
+    ];
+  }, [tasks, listFilter]);
+
   const syncing = syncingTaskId !== null;
   const syncMessage = taskList
     ? getSyncMessage(
@@ -303,6 +355,17 @@ const Tasks = () => {
 
   const visibleTasks = useMemo(() => {
     const normalizedSearch = searchText.trim().toLowerCase();
+    const day = new Date(now);
+    const today = new Date(
+      day.getFullYear(),
+      day.getMonth(),
+      day.getDate(),
+    ).getTime();
+    const tomorrow = new Date(
+      day.getFullYear(),
+      day.getMonth(),
+      day.getDate() + 1,
+    ).getTime();
 
     const filteredTasks = tasks.filter(task => {
       const matchesFilter =
@@ -316,11 +379,36 @@ const Tasks = () => {
         selectedPriorities.length === 0 ||
         selectedPriorities.includes(task.priority);
 
-      return matchesFilter && matchesSearch && matchesPriority;
+      const matchesList =
+        listFilter === 'all' || listKey(task.list) === listFilter;
+      const due = Date.parse(task.dueDate ?? '');
+      const matchesDueDate =
+        dueDateFilter === 'all' ||
+        (dueDateFilter === 'overdue' && !task.isCompleted && due < now) ||
+        (dueDateFilter === 'today' && due >= today && due < tomorrow) ||
+        (dueDateFilter === 'scheduled' && Number.isFinite(due)) ||
+        (dueDateFilter === 'none' && !Number.isFinite(due));
+
+      return (
+        matchesFilter &&
+        matchesSearch &&
+        matchesPriority &&
+        matchesList &&
+        matchesDueDate
+      );
     });
 
     return filteredTasks.sort(taskSortComparators[sortOption]);
-  }, [filter, searchText, selectedPriorities, sortOption, tasks]);
+  }, [
+    dueDateFilter,
+    filter,
+    listFilter,
+    now,
+    searchText,
+    selectedPriorities,
+    sortOption,
+    tasks,
+  ]);
 
   const retrySync = async () => {
     try {
@@ -357,6 +445,8 @@ const Tasks = () => {
     setFilter('All');
     setSelectedPriorities([]);
     setSearchText('');
+    setListFilter('all');
+    setDueDateFilter('all');
   };
 
   const addTask = async (task: Task) => {
@@ -505,6 +595,63 @@ const Tasks = () => {
             </Pressable>
           );
         })}
+      </View>
+
+      <View style={styles.scopeFilters}>
+        <Dropdown
+          accessibilityLabel="Filter by list"
+          data={listOptions}
+          value={listFilter}
+          labelField="label"
+          valueField="value"
+          onChange={item => setListFilter(item.value)}
+          style={[
+            styles.scopeFilter,
+            listFilter !== 'all' && styles.selectedFilter,
+          ]}
+          containerStyle={styles.filterDropdown}
+          activeColor={theme.colors.background}
+          itemTextStyle={styles.filterText}
+          selectedTextStyle={[
+            styles.filterText,
+            listFilter !== 'all' && styles.selectedFilterText,
+          ]}
+          renderRightIcon={() => (
+            <ChevronDown
+              color={
+                listFilter === 'all' ? theme.colors.secondaryText : '#FFFFFF'
+              }
+              size={17}
+            />
+          )}
+        />
+        <Dropdown
+          accessibilityLabel="Filter by due date"
+          data={dueDateOptions}
+          value={dueDateFilter}
+          labelField="label"
+          valueField="value"
+          onChange={item => setDueDateFilter(item.value)}
+          style={[
+            styles.scopeFilter,
+            dueDateFilter !== 'all' && styles.selectedFilter,
+          ]}
+          containerStyle={styles.filterDropdown}
+          activeColor={theme.colors.background}
+          itemTextStyle={styles.filterText}
+          selectedTextStyle={[
+            styles.filterText,
+            dueDateFilter !== 'all' && styles.selectedFilterText,
+          ]}
+          renderRightIcon={() => (
+            <ChevronDown
+              color={
+                dueDateFilter === 'all' ? theme.colors.secondaryText : '#FFFFFF'
+              }
+              size={17}
+            />
+          )}
+        />
       </View>
 
       {loadError && !refreshing && (

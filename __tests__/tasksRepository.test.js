@@ -841,3 +841,14 @@ test('stores device preferences across restarts without adding sync operations',
     remindersEnabled: false,
   });
 });
+
+test('allocates unique task IDs for concurrent creates without changing the queue', async () => {
+  const repository = reopenRepository();
+  await repository.initializeTasksDatabase([]);
+  const ids = await Promise.all(
+    Array.from({ length: 32 }, () => repository.generateTaskId()),
+  );
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids.every(id => /^task-[0-9a-f]{32}$/.test(id))).toBe(true);
+  expect(await repository.listReadyTaskSyncOperations(Date.now())).toEqual([]);
+});
