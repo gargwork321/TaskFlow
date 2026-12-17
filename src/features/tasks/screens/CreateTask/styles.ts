@@ -50,6 +50,18 @@ export const createCreateTaskStyles = (colors: {
       fontSize: 16,
       fontWeight: '700',
     },
+    dueDateHeader: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      justifyContent: 'space-between',
+      columnGap: 12,
+    },
+    clearDueDateButton: {
+      justifyContent: 'center',
+      minHeight: 44,
+      paddingHorizontal: 6,
+    },
     fieldGroup: {
       marginBottom: 22,
     },

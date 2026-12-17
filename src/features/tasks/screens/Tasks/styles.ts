@@ -55,6 +55,25 @@ export const createTasksStyles = (colors: {
       paddingHorizontal: 12,
       paddingVertical: 6,
     },
+    scopeFilters: {
+      flexDirection: 'row',
+      gap: 8,
+      marginBottom: 12,
+    },
+    scopeFilter: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      borderRadius: 15,
+      borderWidth: 1,
+      flex: 1,
+      minHeight: 44,
+      paddingHorizontal: 12,
+    },
+    filterDropdown: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      borderRadius: 12,
+    },
     selectedFilter: {
       backgroundColor: APP_COLORS.accent,
       borderColor: APP_COLORS.accent,

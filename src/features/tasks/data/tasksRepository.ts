@@ -554,6 +554,18 @@ export const recordTaskSyncFailure = async (
 export const retryFailedTaskSync = async (): Promise<void> =>
   requeueFailedTaskSyncOperations(await requireDatabase());
 
+export const generateTaskId = async (): Promise<string> => {
+  const database = await requireDatabase();
+  const { rows } = await database.execute(
+    "SELECT 'task-' || lower(hex(randomblob(16))) AS id",
+  );
+  const id = rows[0]?.id;
+  if (typeof id !== 'string') {
+    throw new Error('Could not generate a task ID.');
+  }
+  return id;
+};
+
 export const createTask = async (task: Task): Promise<void> => {
   const database = await requireDatabase();
   await database.transaction(async transaction => {
