@@ -28,13 +28,15 @@ The project emphasizes:
 
 ### Core task management
 
-- [ ] Create a task with a required title
-- [ ] Add an optional description, priority, and due date
-- [ ] View task details
-- [ ] Edit task information
-- [ ] Mark tasks complete or incomplete
-- [ ] Delete tasks with confirmation
+- [x] Create a task with a required title
+- [x] Add an optional description, priority, and due date
+- [x] View task details
+- [x] Edit task information
+- [x] Mark tasks complete or incomplete
+- [x] Delete tasks with confirmation
 - [x] Persist tasks across app restarts with OP-SQLite
+
+Setting a due time on a task without a due date selects today in the device's local time zone.
 
 ### Search and organization
 

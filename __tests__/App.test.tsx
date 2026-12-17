@@ -15,6 +15,7 @@ import {
   TextInput,
 } from 'react-native';
 import ReactTestRenderer, { act } from 'react-test-renderer';
+import { Dropdown } from 'react-native-element-dropdown';
 import App from '../App';
 import {
   createTask,
@@ -38,6 +39,7 @@ import {
   getTaskReminderPermission,
   syncTaskReminders,
 } from '../src/features/tasks/reminders/taskReminders';
+import { darkTheme } from '../src/shared/theme/darkTheme';
 
 jest.mock('../src/features/tasks/data/tasksRepository', () => ({
   initializeTasksDatabase: jest.fn(),
@@ -669,6 +671,36 @@ test('rejects a whitespace-only title and saves a valid task', async () => {
   expect(shows('Call the hotel')).toBe(true);
 });
 
+test('selects today when confirming a due time without a date', async () => {
+  await press('Add task');
+  await typeText('Task title', 'Call the hotel');
+
+  await press('Select due time');
+  await press('Cancel');
+  expect(shows('Select date')).toBe(true);
+
+  await press('Select due time');
+  await press("9 o'clock");
+  await press('30 minutes');
+  await press('Set time');
+
+  const today = new Date();
+  expect(
+    shows(
+      today.toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }),
+    ),
+  ).toBe(true);
+  today.setHours(21, 30, 0, 0);
+  await press('Save');
+  expect(createTask).toHaveBeenCalledWith(
+    expect.objectContaining({ dueDate: today.toISOString() }),
+  );
+});
+
 test('deletes a task only after confirmation', async () => {
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
   jest.mocked(deleteTask).mockImplementation(async id => {
@@ -995,6 +1027,13 @@ test('Settings persists appearance and applies task defaults to both creation sc
   );
 
   await press('Add task');
+  const creationDropdowns = renderer.root.findAllByType(Dropdown);
+  const repeatDropdown = creationDropdowns.find(
+    node => node.props.accessibilityLabel === 'Repeat task',
+  );
+  expect(repeatDropdown?.props.activeColor).toBe(
+    `${darkTheme.colors.primary}18`,
+  );
   await typeText('Task title', 'No deadline');
   await press('Save');
   expect(createTask).toHaveBeenLastCalledWith(

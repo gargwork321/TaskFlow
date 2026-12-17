@@ -211,10 +211,6 @@ const CreateTask = ({
       setError('Enter a valid time in 24-hour format (HH:MM).');
       return;
     }
-    if (dueTime && !dueDate) {
-      setError('Add a due date before setting a due time.');
-      return;
-    }
     if (reminder !== 'None' && !dueDate) {
       setError('Add a due date to set a reminder.');
       return;
@@ -351,6 +347,9 @@ const CreateTask = ({
   };
 
   const confirmTime = () => {
+    if (!dueDate) {
+      selectCalendarDate(new Date());
+    }
     setDueTime(
       `${`${selectedTime.getHours()}`.padStart(
         2,
@@ -679,6 +678,7 @@ const CreateTask = ({
               onChange={(item: RepeatOption) => setRepeat(item.value)}
               maxHeight={220}
               dropdownPosition="top"
+              activeColor={`${theme.colors.primary}18`}
               style={styles.selector}
               selectedTextStyle={styles.selectorText}
               containerStyle={styles.dropdownMenu}
