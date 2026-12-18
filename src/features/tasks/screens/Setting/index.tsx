@@ -19,6 +19,7 @@ import {
   ListChecks,
   Palette,
   RefreshCw,
+  Trash2,
 } from 'lucide-react-native';
 import { Dropdown } from 'react-native-element-dropdown';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -40,6 +41,7 @@ import {
   type AppPreferences,
 } from '../../domain/AppPreferences';
 import { useTaskData } from '../../data/TaskDataProvider';
+import { deleteAllTasks } from '../../data/tasksRepository';
 import {
   askForTaskReminderPermission,
   getTaskReminderPermission,
@@ -132,6 +134,7 @@ const Settings = () => {
   const [saving, setSaving] = useState(false);
   const [permission, setPermission] = useState('Checking permission…');
   const [syncing, setSyncing] = useState(false);
+  const [deletingTasks, setDeletingTasks] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -217,6 +220,30 @@ const Settings = () => {
     );
   };
 
+  const clearTasks = async () => {
+    setDeletingTasks(true);
+    try {
+      await deleteAllTasks();
+      await reloadTasks();
+    } catch (error) {
+      reportDatabaseError('delete all tasks', error);
+    } finally {
+      setDeletingTasks(false);
+    }
+  };
+
+  const confirmDeleteAll = () => {
+    Alert.alert(
+      'Delete all tasks?',
+      'This permanently deletes all active and completed tasks and cancels their reminders.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete all tasks', style: 'destructive', onPress: clearTasks },
+      ],
+    );
+  };
+
+  const deleteTasksDisabled = deletingTasks || !taskList?.tasks.length;
   const preferencesDisabled = !ready || saving;
   const syncingNow = syncing || syncingTaskId !== null;
   const syncDisabled =
@@ -433,6 +460,30 @@ const Settings = () => {
               <ChevronRight color={colors.primary} size={18} />
             </Pressable>
           )}
+        </View>
+
+        <View style={styles.panel}>
+          <View style={styles.sectionTitle}>
+            <Trash2 size={20} color={colors.danger} />
+            <Text accessibilityRole="header" style={styles.heading}>
+              Task data
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{
+              disabled: deleteTasksDisabled,
+              busy: deletingTasks,
+            }}
+            disabled={deleteTasksDisabled}
+            onPress={confirmDeleteAll}
+            style={[styles.action, deleteTasksDisabled && styles.disabled]}
+          >
+            <Text style={[styles.actionText, styles.destructiveActionText]}>
+              {deletingTasks ? 'Deleting tasks…' : 'Delete all tasks'}
+            </Text>
+            <ChevronRight color={colors.danger} size={18} />
+          </Pressable>
         </View>
 
         <View style={styles.panel}>

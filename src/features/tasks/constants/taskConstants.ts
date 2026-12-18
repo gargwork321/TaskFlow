@@ -27,9 +27,12 @@ export const TASK_SYNC_STATUS_LABELS: Record<TaskSyncStatus, string> = {
 
 export const TASK_LISTS = ['Personal', 'Work', 'Shopping'] as const;
 
+export const TASK_ALARM_REMINDER = 'Alarm at due time';
+
 export const TASK_REMINDERS = [
   'None',
   'At due time',
+  TASK_ALARM_REMINDER,
   '15 minutes before',
   '1 hour before',
 ] as const;

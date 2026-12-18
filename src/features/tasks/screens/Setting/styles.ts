@@ -110,6 +110,9 @@ export const createSettingsStyles = (
       fontSize: 15,
       fontWeight: '600',
     },
+    destructiveActionText: {
+      color: colors.danger,
+    },
     disabled: {
       opacity: 0.5,
     },

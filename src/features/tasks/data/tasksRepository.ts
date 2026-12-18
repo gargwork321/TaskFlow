@@ -651,24 +651,39 @@ export const updateTaskFields = async (
   });
 };
 
-export const deleteTask = async (taskId: string): Promise<void> => {
+const deleteTasks = async (
+  target: { taskId: string } | 'all',
+): Promise<void> => {
   const database = await requireDatabase();
   await database.transaction(async transaction => {
-    const now = new Date().toISOString();
-    const result = await transaction.execute(
+    const deletedAt = new Date().toISOString();
+    const { rows } = await transaction.execute(
       `UPDATE tasks
        SET deleted_at = ?, updated_at = ?, sync_status = ${syncStatusAfterEdit}
-       WHERE id = ? AND deleted_at IS NULL`,
-      [now, now, taskId],
+       WHERE deleted_at IS NULL ${target === 'all' ? '' : 'AND id = ?'}
+       RETURNING id`,
+      target === 'all'
+        ? [deletedAt, deletedAt]
+        : [deletedAt, deletedAt, target.taskId],
     );
-    if (result.rowsAffected !== 1) {
+    if (target !== 'all' && rows.length !== 1) {
       throw new Error(
-        `Could not delete task ${taskId}; it may no longer exist.`,
+        `Could not delete task ${target.taskId}; it may no longer exist.`,
       );
     }
-    await enqueueTaskSyncOperation(transaction, {
-      operationType: 'delete',
-      payload: { id: taskId, deletedAt: now },
-    });
+    for (const { id } of rows) {
+      if (typeof id !== 'string') {
+        throw new Error('Invalid task ID returned from SQLite.');
+      }
+      await enqueueTaskSyncOperation(transaction, {
+        operationType: 'delete',
+        payload: { id, deletedAt },
+      });
+    }
   });
 };
+
+export const deleteTask = (taskId: string): Promise<void> =>
+  deleteTasks({ taskId });
+
+export const deleteAllTasks = (): Promise<void> => deleteTasks('all');
