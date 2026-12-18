@@ -19,6 +19,7 @@ import { Dropdown } from 'react-native-element-dropdown';
 import App from '../App';
 import {
   createTask,
+  deleteAllTasks,
   deleteTask,
   generateTaskId,
   getAppPreferences,
@@ -50,6 +51,7 @@ jest.mock('../src/features/tasks/data/tasksRepository', () => ({
   createTask: jest.fn(),
   generateTaskId: jest.fn(),
   saveTask: jest.fn(),
+  deleteAllTasks: jest.fn(),
   deleteTask: jest.fn(),
   updateTaskFields: jest.fn(),
 }));
@@ -701,6 +703,23 @@ test('selects today when confirming a due time without a date', async () => {
   );
 });
 
+test('saves a task with an alarm at its due time', async () => {
+  await press('Add task');
+  await typeText('Task title', 'Pick up a parcel');
+  await press('Select due time');
+  await press('Set time');
+  await chooseDropdownOption('Reminder', 'Alarm at due time');
+  await press('Save');
+
+  expect(createTask).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: 'Pick up a parcel',
+      dueDate: expect.any(String),
+      reminder: 'Alarm at due time',
+    }),
+  );
+});
+
 test('deletes a task only after confirmation', async () => {
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
   jest.mocked(deleteTask).mockImplementation(async id => {
@@ -1147,7 +1166,32 @@ test('Settings confirms a preference reset and leaves saved tasks alone', async 
   expect(savedPreferences).toEqual(defaultPreferences);
   expect(createTask).not.toHaveBeenCalled();
   expect(updateTaskFields).not.toHaveBeenCalled();
+  expect(deleteAllTasks).not.toHaveBeenCalled();
   expect(deleteTask).not.toHaveBeenCalled();
+});
+
+test('Settings deletes all tasks only after confirmation and refreshes reminders', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  jest.mocked(deleteAllTasks).mockImplementation(async () => {
+    tasks = [];
+  });
+
+  await press('Completed');
+  await press('Settings');
+  await press('Delete all tasks');
+  expect(deleteAllTasks).not.toHaveBeenCalled();
+  expect(alert.mock.lastCall?.[0]).toBe('Delete all tasks?');
+  const buttons = alert.mock.lastCall?.[2];
+  expect(buttons).toContainEqual({ text: 'Cancel', style: 'cancel' });
+  await act(async () => {
+    await buttons?.find(button => button.style === 'destructive')?.onPress?.();
+  });
+
+  expect(deleteAllTasks).toHaveBeenCalledTimes(1);
+  expect(syncTaskReminders).toHaveBeenLastCalledWith([], true);
+  expect(saveAppPreferences).not.toHaveBeenCalled();
+  await press('Tasks');
+  expect(shows('No tasks yet')).toBe(true);
 });
 
 test('Tasks combines list and due-date filters with search and completion status', async () => {

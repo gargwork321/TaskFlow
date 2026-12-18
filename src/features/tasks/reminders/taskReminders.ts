@@ -1,15 +1,25 @@
 import notifee, {
+  AndroidCategory,
+  AndroidImportance,
   AuthorizationStatus,
   TriggerType,
 } from '@notifee/react-native';
 import { Alert, Linking, Platform } from 'react-native';
+import { TASK_ALARM_REMINDER } from '../constants/taskConstants';
 import type { Task } from '../domain/Task';
 
 const notificationPrefix = 'task-reminder:';
-const channelId = 'task-reminders';
+const reminderChannel = { id: 'task-reminders', name: 'Task reminders' };
+const alarmChannel = {
+  id: 'task-alarms',
+  name: 'Task alarms',
+  importance: AndroidImportance.HIGH,
+  sound: 'default',
+};
 const smallIcon = 'ic_taskflow_notification';
 const reminderMinutes = new Map<string, number>([
   ['At due time', 0],
+  [TASK_ALARM_REMINDER, 0],
   ['15 minutes before', 15],
   ['1 hour before', 60],
 ]);
@@ -65,12 +75,16 @@ const reconcileTaskReminders = async (tasks: Task[], enabled: boolean) => {
     if (task.isCompleted || minutes === undefined || !task.dueDate) {
       return [];
     }
+    const alarm = task.reminder === TASK_ALARM_REMINDER;
     const timestamp = Date.parse(task.dueDate) - minutes * 60_000;
     return timestamp > now
       ? [
           {
             id: `${notificationPrefix}${task.id}`,
             title: task.title,
+            body: alarm ? 'Task alarm' : 'Task due reminder',
+            channel: alarm ? alarmChannel : reminderChannel,
+            alarm,
             timestamp,
           },
         ]
@@ -94,21 +108,25 @@ const reconcileTaskReminders = async (tasks: Task[], enabled: boolean) => {
     await notifee.cancelTriggerNotifications(cancelled);
   }
 
-  const changed = desired.filter(({ id, title, timestamp }) => {
+  const changed = desired.filter(({ id, title, body, channel, timestamp }) => {
     const scheduled = existing.get(id);
     return (
       scheduled?.notification.title !== title ||
+      scheduled.notification.body !== body ||
       scheduled.trigger.type !== TriggerType.TIMESTAMP ||
       scheduled.trigger.timestamp !== timestamp ||
       (Platform.OS === 'android' &&
-        scheduled.notification.android?.smallIcon !== smallIcon)
+        (scheduled.notification.android?.channelId !== channel.id ||
+          scheduled.notification.android?.smallIcon !== smallIcon))
     );
   });
-  if (changed.length && Platform.OS === 'android') {
-    await notifee.createChannel({ id: channelId, name: 'Task reminders' });
+  if (Platform.OS === 'android') {
+    for (const channel of new Set(changed.map(reminder => reminder.channel))) {
+      await notifee.createChannel(channel);
+    }
   }
 
-  for (const { id, title, timestamp } of changed) {
+  for (const { id, title, body, channel, alarm, timestamp } of changed) {
     if (timestamp <= Date.now()) {
       continue;
     }
@@ -116,13 +134,15 @@ const reconcileTaskReminders = async (tasks: Task[], enabled: boolean) => {
       {
         id,
         title,
-        body: 'Task due reminder',
+        body,
         android: {
-          channelId,
+          channelId: channel.id,
           smallIcon,
           pressAction: { id: 'default' },
+          ...(alarm && { category: AndroidCategory.ALARM, sound: 'default' }),
         },
         ios: {
+          ...(alarm && { sound: 'default' }),
           foregroundPresentationOptions: {
             banner: true,
             list: true,

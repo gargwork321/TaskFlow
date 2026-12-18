@@ -230,6 +230,46 @@ test('rolls back a task write when the queue insert fails', async () => {
   });
 });
 
+test('deletes every task atomically, queues deletions once, and stays empty after restart', async () => {
+  let repository = reopenRepository();
+  const sample = createTask('sample', 'Sample task');
+  const completed = { ...createTask('completed', 'Done'), isCompleted: true };
+  const removed = createTask('removed', 'Already removed');
+  await repository.initializeTasksDatabase([sample]);
+  await repository.createTask(completed);
+  await repository.createTask(removed);
+  await repository.deleteTask(removed.id);
+
+  const beforeDelete = await repository.getTaskList();
+  await expect(repository.deleteTask(undefined)).rejects.toThrow();
+  expect(await repository.getTaskList()).toEqual(beforeDelete);
+  sqlite.exec(`
+    CREATE TRIGGER reject_batch_delete
+    BEFORE INSERT ON task_sync_operations
+    WHEN NEW.task_id = 'completed' AND NEW.operation_type = 'delete'
+    BEGIN SELECT RAISE(ABORT, 'Outbox write failed'); END
+  `);
+  await expect(repository.deleteAllTasks()).rejects.toThrow(
+    'Outbox write failed',
+  );
+  expect(await repository.getTaskList()).toEqual(beforeDelete);
+  sqlite.exec('DROP TRIGGER reject_batch_delete');
+
+  await repository.deleteAllTasks();
+  await repository.deleteAllTasks();
+  repository = reopenRepository();
+  expect((await repository.initializeTasksDatabase([sample])).tasks).toEqual(
+    [],
+  );
+  const operations = await repository.listReadyTaskSyncOperations(Date.now());
+  expect(
+    operations
+      .filter(operation => operation.operationType === 'delete')
+      .map(operation => operation.taskId)
+      .sort(),
+  ).toEqual([completed.id, removed.id, sample.id]);
+});
+
 test('syncs an offline task after reopening SQLite and receiving acknowledgement', async () => {
   let repository = reopenRepository();
   await repository.initializeTasksDatabase([]);
