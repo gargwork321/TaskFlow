@@ -82,6 +82,8 @@ The Tasks screen shows the device's internet status alongside any changes waitin
 
 ## Screens and app flow
 
+On a fresh install, TaskFlow offers a walkthrough of offline work, Calendar, and task organization. Finish or skip it to open an empty task list.
+
 The intended core flow is:
 
 1. **Task List** — view saved tasks and current sync/connectivity status.
@@ -160,7 +162,7 @@ This policy uses device clocks and whole-task snapshots. Clock skew can affect w
 
 - OP-SQLite stores tasks in the device's local `taskflow.db` SQLite database.
 - The repository creates the task schema transactionally and tracks schema versions with SQLite's `user_version` pragma.
-- The existing sample tasks are inserted only on first database setup. Pull-to-refresh reloads persisted data and requests a sync pass when the app confirms internet access. Scheduled retries keep their existing backoff.
+- Pull-to-refresh reloads persisted data and requests a sync pass when the app confirms internet access. Scheduled retries keep their existing backoff.
 - Schema version 2 adds `task_sync_operations`. Every create, edit, completion change, and delete records a pending operation in the same transaction. Deletes also retain the task tombstone (`deleted_at`).
 - The queue keeps each operation in write order, including repeated edits and create-then-delete sequences. Creates and updates carry full task snapshots. Deletes carry the task ID and deletion timestamp.
 - Version 1 upgrades queue existing live tasks as creates and existing tombstones as deletes. Untouched demo tasks stay outside the queue and retain their sample status labels.

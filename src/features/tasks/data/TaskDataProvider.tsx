@@ -11,7 +11,6 @@ import { AppState } from 'react-native';
 import { syncTaskReminders } from '../reminders/taskReminders';
 import { useTaskSync } from '../sync/useTaskSync';
 import { useAppPreferences } from './AppPreferencesProvider';
-import { sampleTasks } from './sampleTasks';
 import {
   initializeTasksDatabase,
   retryFailedTaskSync,
@@ -51,7 +50,7 @@ export const TaskDataProvider = ({ children }: PropsWithChildren) => {
   const reloadTasks = useCallback(async () => {
     const version = ++loadVersion.current;
     try {
-      const snapshot = await initializeTasksDatabase(sampleTasks);
+      const snapshot = await initializeTasksDatabase();
       if (version === loadVersion.current) {
         applySnapshot(snapshot);
       }

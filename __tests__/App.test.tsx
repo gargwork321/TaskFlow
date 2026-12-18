@@ -18,6 +18,7 @@ import ReactTestRenderer, { act } from 'react-test-renderer';
 import { Dropdown } from 'react-native-element-dropdown';
 import App from '../App';
 import {
+  completeOnboarding,
   createTask,
   deleteAllTasks,
   deleteTask,
@@ -25,6 +26,7 @@ import {
   getAppPreferences,
   getTaskList,
   initializeTasksDatabase,
+  isOnboardingPending,
   retryFailedTaskSync,
   saveAppPreferences,
   saveTask,
@@ -43,7 +45,9 @@ import {
 import { darkTheme } from '../src/shared/theme/darkTheme';
 
 jest.mock('../src/features/tasks/data/tasksRepository', () => ({
+  completeOnboarding: jest.fn(),
   initializeTasksDatabase: jest.fn(),
+  isOnboardingPending: jest.fn(),
   getAppPreferences: jest.fn(),
   saveAppPreferences: jest.fn(),
   retryFailedTaskSync: jest.fn(),
@@ -176,6 +180,8 @@ beforeEach(async () => {
     .mocked(initializeTasksDatabase)
     .mockImplementation(async () => snapshot());
   jest.mocked(getTaskList).mockImplementation(async () => snapshot());
+  jest.mocked(isOnboardingPending).mockResolvedValue(false);
+  jest.mocked(completeOnboarding).mockResolvedValue(undefined);
   jest.mocked(useTaskSync).mockReturnValue(taskSync);
   await act(async () => {
     renderer = ReactTestRenderer.create(<App />);
@@ -187,6 +193,65 @@ afterEach(async () => {
     renderer?.unmount();
   });
   jest.restoreAllMocks();
+});
+
+test('walks a first-time user through the slides and opens an empty task list', async () => {
+  tasks = [];
+  jest.mocked(isOnboardingPending).mockResolvedValue(true);
+  jest.mocked(completeOnboarding).mockImplementation(async () => {
+    jest.mocked(isOnboardingPending).mockResolvedValue(false);
+  });
+  jest.mocked(initializeTasksDatabase).mockClear();
+  await act(async () => renderer.unmount());
+  await act(async () => {
+    renderer = ReactTestRenderer.create(<App />);
+  });
+
+  expect(shows('Welcome to TaskFlow')).toBe(true);
+  expect(initializeTasksDatabase).not.toHaveBeenCalled();
+  await press('Get started');
+  expect(shows('Works offline')).toBe(true);
+  await press('Next');
+  expect(shows('Plan with Calendar')).toBe(true);
+  await press('Back');
+  expect(shows('Works offline')).toBe(true);
+  await press('Next');
+  await press('Next');
+  expect(shows('Organize and track progress')).toBe(true);
+  await press('Get started');
+
+  expect(completeOnboarding).toHaveBeenCalledTimes(1);
+  expect(initializeTasksDatabase).toHaveBeenCalledWith();
+  expect(shows('No tasks yet')).toBe(true);
+  await act(async () => renderer.unmount());
+  await act(async () => {
+    renderer = ReactTestRenderer.create(<App />);
+  });
+  expect(shows('No tasks yet')).toBe(true);
+  expect(shows('Add your first task to get started.')).toBe(true);
+  expect(shows('Sort')).toBe(false);
+
+  jest.mocked(createTask).mockImplementationOnce(async task => {
+    tasks = [task];
+  });
+  await press('Add task');
+  await typeText('Task title', 'My first task');
+  await press('Save');
+  expect(shows('My first task')).toBe(true);
+  expect(shows('Sort')).toBe(true);
+});
+
+test('can skip the first-launch walkthrough from its welcome screen', async () => {
+  tasks = [];
+  jest.mocked(isOnboardingPending).mockResolvedValue(true);
+  await act(async () => renderer.unmount());
+  await act(async () => {
+    renderer = ReactTestRenderer.create(<App />);
+  });
+
+  await press('Skip');
+  expect(completeOnboarding).toHaveBeenCalledTimes(1);
+  expect(shows('No tasks yet')).toBe(true);
 });
 
 test('reloads saved tasks and requests sync on pull-to-refresh', async () => {
