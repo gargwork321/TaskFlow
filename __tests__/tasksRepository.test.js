@@ -161,6 +161,22 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 
+test('starts a new installation empty and records walkthrough completion across launches', async () => {
+  let repository = reopenRepository();
+  await repository.getAppPreferences();
+  expect(await repository.isOnboardingPending()).toBe(true);
+  expect((await repository.initializeTasksDatabase()).tasks).toEqual([]);
+
+  repository = reopenRepository();
+  expect(await repository.isOnboardingPending()).toBe(true);
+  await repository.completeOnboarding();
+  await repository.saveAppPreferences(await repository.getAppPreferences());
+
+  repository = reopenRepository();
+  expect(await repository.isOnboardingPending()).toBe(false);
+  expect((await repository.initializeTasksDatabase()).tasks).toEqual([]);
+});
+
 test('persists task creation, edits, completion, reopening, and deletion', async () => {
   let repository = reopenRepository();
   const sample = createTask('sample', 'Sample task');
@@ -186,8 +202,11 @@ test('persists task creation, edits, completion, reopening, and deletion', async
     isCompleted: true,
   });
 
+  // Older installations already have a task database without a walkthrough marker.
+  sqlite.exec("DELETE FROM app_metadata WHERE key = 'onboarding_pending'");
   repository = reopenRepository();
-  const restored = await repository.initializeTasksDatabase([sample]);
+  expect(await repository.isOnboardingPending()).toBe(false);
+  const restored = await repository.initializeTasksDatabase();
   expect(restored.tasks.map(item => item.id)).toEqual([task.id, sample.id]);
   expect(restored.tasks[0].description).toBeUndefined();
   expect(restored.tasks[0].isCompleted).toBe(true);

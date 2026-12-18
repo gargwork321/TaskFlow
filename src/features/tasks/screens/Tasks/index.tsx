@@ -16,6 +16,7 @@ import {
   ArrowDownUp,
   Check,
   ChevronDown,
+  ClipboardList,
   EllipsisVertical,
   FileText,
   Pencil,
@@ -352,6 +353,14 @@ const Tasks = () => {
     : connectionLabel;
   const failedCount = taskList?.sync.failed ?? 0;
   const loadingTasks = taskList === null && (!loadError || refreshing);
+  const showEmptyTasks = taskList !== null && tasks.length === 0;
+  const showSyncStatus =
+    !showEmptyTasks ||
+    connectionStatus === 'offline' ||
+    syncing ||
+    syncUnavailable ||
+    failedCount > 0 ||
+    (taskList?.sync.pending ?? 0) > 0;
 
   const visibleTasks = useMemo(() => {
     const normalizedSearch = searchText.trim().toLowerCase();
@@ -495,164 +504,173 @@ const Tasks = () => {
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={styles.container}>
-      <View style={styles.header}>
-        <Text accessibilityRole="header" style={styles.headerTitle}>
-          TaskFlow
-        </Text>
-      </View>
+      {!showEmptyTasks && (
+        <>
+          <View style={styles.header}>
+            <Text accessibilityRole="header" style={styles.headerTitle}>
+              TaskFlow
+            </Text>
+          </View>
 
-      <View style={styles.filters}>
-        {TASK_FILTERS.map(option => {
-          const selected = filter === option;
-          return (
+          <View style={styles.filters}>
+            {TASK_FILTERS.map(option => {
+              const selected = filter === option;
+              return (
+                <Pressable
+                  key={option}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => setFilter(option)}
+                  style={[
+                    styles.filterButton,
+                    styles.statusFilterButton,
+                    selected && styles.selectedFilter,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterText,
+                      selected && styles.selectedFilterText,
+                    ]}
+                  >
+                    {option}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={styles.searchRow}>
+            <View style={styles.searchBox}>
+              <Search color={styles.searchIcon.color} size={20} />
+              <TextInput
+                accessibilityLabel="Search tasks"
+                style={styles.searchInput}
+                placeholder="Search tasks..."
+                placeholderTextColor={theme.colors.secondaryText}
+                value={searchText}
+                onChangeText={setSearchText}
+                returnKeyType="search"
+              />
+            </View>
             <Pressable
-              key={option}
               accessibilityRole="button"
-              accessibilityState={{ selected }}
-              onPress={() => setFilter(option)}
-              style={[
-                styles.filterButton,
-                styles.statusFilterButton,
-                selected && styles.selectedFilter,
-              ]}
+              accessibilityLabel="Sort tasks"
+              accessibilityState={{ expanded: showSortMenu }}
+              accessibilityValue={{
+                text: TASK_SORT_OPTIONS.find(
+                  option => option.value === sortOption,
+                )?.label,
+              }}
+              onPress={() => {
+                Keyboard.dismiss();
+                setShowSortMenu(true);
+              }}
+              style={[styles.filterButton, styles.sortButton]}
             >
-              <Text
-                style={[
-                  styles.filterText,
-                  selected && styles.selectedFilterText,
-                ]}
-              >
-                {option}
-              </Text>
+              <ArrowDownUp color={theme.colors.secondaryText} size={18} />
+              <Text style={styles.filterText}>Sort</Text>
             </Pressable>
-          );
-        })}
-      </View>
+          </View>
 
-      <View style={styles.searchRow}>
-        <View style={styles.searchBox}>
-          <Search color={styles.searchIcon.color} size={20} />
-          <TextInput
-            accessibilityLabel="Search tasks"
-            style={styles.searchInput}
-            placeholder="Search tasks..."
-            placeholderTextColor={theme.colors.secondaryText}
-            value={searchText}
-            onChangeText={setSearchText}
-            returnKeyType="search"
-          />
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Sort tasks"
-          accessibilityState={{ expanded: showSortMenu }}
-          accessibilityValue={{
-            text: TASK_SORT_OPTIONS.find(option => option.value === sortOption)
-              ?.label,
-          }}
-          onPress={() => {
-            Keyboard.dismiss();
-            setShowSortMenu(true);
-          }}
-          style={[styles.filterButton, styles.sortButton]}
-        >
-          <ArrowDownUp color={theme.colors.secondaryText} size={18} />
-          <Text style={styles.filterText}>Sort</Text>
-        </Pressable>
-      </View>
+          <View style={styles.priorityFilters}>
+            {priorityFilterOptions.map(priority => {
+              const label =
+                priority === null ? 'All priorities' : formatPriority(priority);
+              const selected =
+                priority === null
+                  ? selectedPriorities.length === 0
+                  : selectedPriorities.includes(priority);
+              return (
+                <Pressable
+                  key={priority ?? 'all'}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    priority === null ? label : `${label} priority`
+                  }
+                  accessibilityState={{ selected }}
+                  onPress={() => togglePriorityFilter(priority)}
+                  style={[
+                    styles.filterButton,
+                    styles.priorityFilterButton,
+                    selected && styles.selectedFilter,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterText,
+                      selected && styles.selectedFilterText,
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
 
-      <View style={styles.priorityFilters}>
-        {priorityFilterOptions.map(priority => {
-          const label =
-            priority === null ? 'All priorities' : formatPriority(priority);
-          const selected =
-            priority === null
-              ? selectedPriorities.length === 0
-              : selectedPriorities.includes(priority);
-          return (
-            <Pressable
-              key={priority ?? 'all'}
-              accessibilityRole="button"
-              accessibilityLabel={
-                priority === null ? label : `${label} priority`
-              }
-              accessibilityState={{ selected }}
-              onPress={() => togglePriorityFilter(priority)}
+          <View style={styles.scopeFilters}>
+            <Dropdown
+              accessibilityLabel="Filter by list"
+              data={listOptions}
+              value={listFilter}
+              labelField="label"
+              valueField="value"
+              onChange={item => setListFilter(item.value)}
               style={[
-                styles.filterButton,
-                styles.priorityFilterButton,
-                selected && styles.selectedFilter,
+                styles.scopeFilter,
+                listFilter !== 'all' && styles.selectedFilter,
               ]}
-            >
-              <Text
-                style={[
-                  styles.filterText,
-                  selected && styles.selectedFilterText,
-                ]}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      <View style={styles.scopeFilters}>
-        <Dropdown
-          accessibilityLabel="Filter by list"
-          data={listOptions}
-          value={listFilter}
-          labelField="label"
-          valueField="value"
-          onChange={item => setListFilter(item.value)}
-          style={[
-            styles.scopeFilter,
-            listFilter !== 'all' && styles.selectedFilter,
-          ]}
-          containerStyle={styles.filterDropdown}
-          activeColor={theme.colors.background}
-          itemTextStyle={styles.filterText}
-          selectedTextStyle={[
-            styles.filterText,
-            listFilter !== 'all' && styles.selectedFilterText,
-          ]}
-          renderRightIcon={() => (
-            <ChevronDown
-              color={
-                listFilter === 'all' ? theme.colors.secondaryText : '#FFFFFF'
-              }
-              size={17}
+              containerStyle={styles.filterDropdown}
+              activeColor={theme.colors.background}
+              itemTextStyle={styles.filterText}
+              selectedTextStyle={[
+                styles.filterText,
+                listFilter !== 'all' && styles.selectedFilterText,
+              ]}
+              renderRightIcon={() => (
+                <ChevronDown
+                  color={
+                    listFilter === 'all'
+                      ? theme.colors.secondaryText
+                      : '#FFFFFF'
+                  }
+                  size={17}
+                />
+              )}
             />
-          )}
-        />
-        <Dropdown
-          accessibilityLabel="Filter by due date"
-          data={dueDateOptions}
-          value={dueDateFilter}
-          labelField="label"
-          valueField="value"
-          onChange={item => setDueDateFilter(item.value)}
-          style={[
-            styles.scopeFilter,
-            dueDateFilter !== 'all' && styles.selectedFilter,
-          ]}
-          containerStyle={styles.filterDropdown}
-          activeColor={theme.colors.background}
-          itemTextStyle={styles.filterText}
-          selectedTextStyle={[
-            styles.filterText,
-            dueDateFilter !== 'all' && styles.selectedFilterText,
-          ]}
-          renderRightIcon={() => (
-            <ChevronDown
-              color={
-                dueDateFilter === 'all' ? theme.colors.secondaryText : '#FFFFFF'
-              }
-              size={17}
+            <Dropdown
+              accessibilityLabel="Filter by due date"
+              data={dueDateOptions}
+              value={dueDateFilter}
+              labelField="label"
+              valueField="value"
+              onChange={item => setDueDateFilter(item.value)}
+              style={[
+                styles.scopeFilter,
+                dueDateFilter !== 'all' && styles.selectedFilter,
+              ]}
+              containerStyle={styles.filterDropdown}
+              activeColor={theme.colors.background}
+              itemTextStyle={styles.filterText}
+              selectedTextStyle={[
+                styles.filterText,
+                dueDateFilter !== 'all' && styles.selectedFilterText,
+              ]}
+              renderRightIcon={() => (
+                <ChevronDown
+                  color={
+                    dueDateFilter === 'all'
+                      ? theme.colors.secondaryText
+                      : '#FFFFFF'
+                  }
+                  size={17}
+                />
+              )}
             />
-          )}
-        />
-      </View>
+          </View>
+        </>
+      )}
 
       {loadError && !refreshing && (
         <View style={styles.feedbackPanel}>
@@ -677,44 +695,48 @@ const Tasks = () => {
         </View>
       )}
 
-      <View style={styles.feedbackPanel}>
-        <View style={styles.feedbackBody}>
-          <View style={styles.feedbackLine}>
-            {syncing && (
-              <ActivityIndicator size="small" color={theme.colors.primary} />
+      {showSyncStatus && (
+        <View style={styles.feedbackPanel}>
+          <View style={styles.feedbackBody}>
+            <View style={styles.feedbackLine}>
+              {syncing && (
+                <ActivityIndicator size="small" color={theme.colors.primary} />
+              )}
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[
+                  styles.feedbackText,
+                  syncUnavailable && !syncing && styles.feedbackError,
+                ]}
+              >
+                {statusMessage}
+              </Text>
+            </View>
+            {failedCount > 0 && (
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[styles.feedbackText, styles.feedbackError]}
+              >
+                {formatChangeCount(failedCount)} failed to sync
+              </Text>
             )}
-            <Text
-              accessibilityLiveRegion="polite"
-              style={[
-                styles.feedbackText,
-                syncUnavailable && !syncing && styles.feedbackError,
-              ]}
-            >
-              {statusMessage}
-            </Text>
           </View>
           {failedCount > 0 && (
-            <Text
-              accessibilityLiveRegion="polite"
-              style={[styles.feedbackText, styles.feedbackError]}
+            <Pressable
+              accessibilityRole="button"
+              onPress={retrySync}
+              style={styles.feedbackAction}
             >
-              {formatChangeCount(failedCount)} failed to sync
-            </Text>
+              <Text style={styles.feedbackActionText}>Retry failed sync</Text>
+            </Pressable>
           )}
         </View>
-        {failedCount > 0 && (
-          <Pressable
-            accessibilityRole="button"
-            onPress={retrySync}
-            style={styles.feedbackAction}
-          >
-            <Text style={styles.feedbackActionText}>Retry failed sync</Text>
-          </Pressable>
-        )}
-      </View>
+      )}
 
       <FlatList
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={
+          showEmptyTasks ? styles.emptyListContent : styles.listContent
+        }
         data={visibleTasks}
         keyExtractor={item => item.id}
         refreshControl={
@@ -753,23 +775,48 @@ const Tasks = () => {
               <ActivityIndicator size="small" color={theme.colors.primary} />
               <Text style={styles.emptyMessage}>Loading tasks…</Text>
             </View>
-          ) : taskList ? (
-            <View style={styles.emptyState}>
-              <Text style={styles.emptyMessage}>
-                {tasks.length === 0 ? 'No tasks yet' : 'No matching tasks'}
+          ) : showEmptyTasks ? (
+            <View style={styles.firstTaskState}>
+              <View
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                style={styles.firstTaskArtwork}
+              >
+                <ClipboardList
+                  color={theme.colors.primary}
+                  size={59}
+                  strokeWidth={1.7}
+                />
+                <View style={styles.firstTaskBadge}>
+                  <Check color="#FFFFFF" size={19} strokeWidth={2.5} />
+                </View>
+              </View>
+              <Text accessibilityRole="header" style={styles.firstTaskTitle}>
+                No tasks yet
+              </Text>
+              <Text style={styles.firstTaskDescription}>
+                Add your first task to get started.
               </Text>
               <Pressable
                 accessibilityRole="button"
-                onPress={
-                  tasks.length === 0
-                    ? () => setShowCreateTask(true)
-                    : clearFilters
-                }
+                onPress={() => setShowCreateTask(true)}
+                style={({ pressed }) => [
+                  styles.firstTaskButton,
+                  pressed && styles.firstTaskButtonPressed,
+                ]}
+              >
+                <Text style={styles.firstTaskButtonText}>Add task</Text>
+              </Pressable>
+            </View>
+          ) : taskList ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyMessage}>No matching tasks</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={clearFilters}
                 style={styles.feedbackAction}
               >
-                <Text style={styles.feedbackActionText}>
-                  {tasks.length === 0 ? 'Add task' : 'Clear filters'}
-                </Text>
+                <Text style={styles.feedbackActionText}>Clear filters</Text>
               </Pressable>
             </View>
           ) : undefined

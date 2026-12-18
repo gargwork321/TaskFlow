@@ -32,6 +32,7 @@ import type { TaskSyncFailure, TaskSyncSummary } from './taskSyncQueue';
 
 const DATABASE_NAME = 'taskflow.db';
 const SCHEMA_VERSION = 6;
+const onboardingKey = 'onboarding_pending';
 
 const syncStatusAfterEdit = `CASE WHEN EXISTS (
   SELECT 1 FROM task_sync_operations WHERE task_id = tasks.id AND status = 'failed'
@@ -262,7 +263,7 @@ const backfillSyncQueue = async (
   }
 };
 
-const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
+const createDatabase = async (seedTasks?: Task[]): Promise<DB> => {
   const database = open({ name: DATABASE_NAME });
 
   try {
@@ -278,6 +279,10 @@ const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
       await database.transaction(async transaction => {
         if (version === 0) {
           await createTaskTables(transaction);
+          await transaction.execute(
+            'INSERT INTO app_metadata (key, value) VALUES (?, ?)',
+            [onboardingKey, 'true'],
+          );
         }
         if (version < 2) {
           await createTaskSyncQueue(transaction);
@@ -291,7 +296,7 @@ const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
           'ALTER TABLE tasks ADD COLUMN completed_at TEXT',
         );
         if (version === 1) {
-          await backfillSyncQueue(transaction, seedTasks);
+          await backfillSyncQueue(transaction, seedTasks ?? sampleTasks);
         }
         if (version < 3) {
           await addTaskSyncRetrySchedule(transaction);
@@ -311,7 +316,7 @@ const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
     );
     if (seedResult.rows.length === 0) {
       await database.transaction(async transaction => {
-        for (const task of [...seedTasks].reverse()) {
+        for (const task of [...(seedTasks ?? [])].reverse()) {
           await insertTask(transaction, task);
         }
         await transaction.execute(
@@ -328,7 +333,7 @@ const createDatabase = async (seedTasks: Task[]): Promise<DB> => {
   }
 };
 
-const getDatabase = (seedTasks: Task[]) => {
+const getDatabase = (seedTasks?: Task[]) => {
   if (!databasePromise) {
     const pendingDatabase = createDatabase(seedTasks);
     databasePromise = pendingDatabase;
@@ -363,8 +368,24 @@ const loadTaskList = async (database: DB): Promise<TaskListSnapshot> => {
 };
 
 export const initializeTasksDatabase = async (
-  initialTasks: Task[],
+  initialTasks?: Task[],
 ): Promise<TaskListSnapshot> => loadTaskList(await getDatabase(initialTasks));
+
+export const isOnboardingPending = async (): Promise<boolean> => {
+  const database = await getDatabase();
+  const { rows } = await database.execute(
+    'SELECT value FROM app_metadata WHERE key = ?',
+    [onboardingKey],
+  );
+  return rows[0]?.value === 'true';
+};
+
+export const completeOnboarding = async (): Promise<void> => {
+  const database = await getDatabase();
+  await database.execute('DELETE FROM app_metadata WHERE key = ?', [
+    onboardingKey,
+  ]);
+};
 
 const requireDatabase = async (): Promise<DB> => {
   if (!databasePromise) {
@@ -376,7 +397,7 @@ const requireDatabase = async (): Promise<DB> => {
 const preferencesKey = 'app_preferences';
 
 export const getAppPreferences = async (): Promise<AppPreferences> => {
-  const database = await getDatabase(sampleTasks);
+  const database = await getDatabase();
   const { rows } = await database.execute(
     'SELECT value FROM app_metadata WHERE key = ?',
     [preferencesKey],
